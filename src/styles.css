@@ -3709,55 +3709,38 @@ dialog::backdrop {
   min-height: 14rem;
 }
 .history-changes-layout {
-  --pane-axis: height;
-  --pane-min-size: 220px;
-  --review-min-size: 360px;
+  --pane-axis: width;
+  --pane-min-size: 300px;
+  --review-min-size: 540px;
   --divider-width: 8px;
-  --pane-height: calc(100% - var(--divider-width));
-  --pane-half-height: calc(var(--pane-height) / 2);
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-  grid-template-rows:
+  --pane-width: calc(100% - var(--sidebar-width) - var(--divider-width));
+  --pane-half-width: calc(var(--pane-width) / 2);
+  grid-template-columns:
+    var(--sidebar-width)
     clamp(
-      min(var(--pane-min-size), var(--pane-half-height)),
-      var(--pane-preview-height, var(--history-height, 32%)),
-      max(var(--pane-half-height), calc(var(--pane-height) - var(--review-min-size)))
+      min(var(--pane-min-size), var(--pane-half-width)),
+      var(--pane-preview-width, var(--history-width, calc(var(--pane-width) * 0.38))),
+      max(var(--pane-half-width), calc(var(--pane-width) - var(--review-min-size)))
     )
     var(--divider-width) minmax(0, 1fr);
-}
-.history-changes-layout > .sidebar {
-  grid-row: 1 / -1;
 }
 .history-changes-layout > .graph-inspector {
   border-right: 0;
 }
-.history-changes-layout > .pane-divider {
-  grid-column: 2;
-  cursor: row-resize;
-  border-inline: 0;
-  border-block: 1px solid var(--line-strong);
-}
-.history-changes-layout > .pane-divider::after {
-  width: 24px;
-  height: 2px;
-}
-.history-changes-layout > .pane-divider:is(:hover, :focus-visible, [data-resizing]) {
-  border-color: var(--accent);
-}
 .history-changes-review {
   --pane-axis: width;
-  --pane-min-size: 240px;
-  --review-min-size: 300px;
+  --pane-min-size: 220px;
+  --review-min-size: 240px;
   --pane-width: calc(100% - var(--divider-width));
   --pane-half-width: calc(var(--pane-width) / 2);
   --pane-preview-width: initial;
   display: grid;
-  grid-column: 2;
   min-width: 0;
   min-height: 0;
   grid-template-columns:
     clamp(
       min(var(--pane-min-size), var(--pane-half-width)),
-      var(--pane-preview-width, var(--changes-width, 320px)),
+      var(--pane-preview-width, var(--changes-width, 280px)),
       max(var(--pane-half-width), calc(var(--pane-width) - var(--review-min-size)))
     )
     var(--divider-width) minmax(0, 1fr);
@@ -3792,9 +3775,53 @@ dialog::backdrop {
   --pane-min-size: 64px;
   --review-min-size: 64px;
 }
+@media (max-width: 68.75em) {
+  .history-changes-layout {
+    --sidebar-width: 50px;
+  }
+  .history-changes-layout :is(.sidebar-scroll, .sidebar-bottom) {
+    padding-inline: 6px;
+  }
+  .history-changes-layout
+    .sidebar
+    :is(
+      .section-label,
+      .section-line,
+      .sidebar-rule,
+      .branch-sidebar,
+      .reference-sidebar,
+      .nav-item span,
+      .sidebar-divider
+    ) {
+    display: none;
+  }
+  .history-changes-layout .repository-navigation {
+    margin-top: 12px;
+  }
+  .history-changes-layout
+    .repository-navigation[data-expanded="false"]
+    .repository-navigation-items {
+    display: grid;
+  }
+  .history-changes-layout .sidebar-branch {
+    padding: 10px 6px;
+  }
+  .history-changes-layout .branch-picker {
+    justify-content: center;
+    padding: 0;
+  }
+  .history-changes-layout .branch-picker > :is(span, svg:last-child) {
+    display: none;
+  }
+  .history-changes-layout .sidebar .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+}
 @media (max-width: 47.5em) {
   .history-changes-layout {
-    grid-template-columns: 50px minmax(0, 1fr);
+    --pane-min-size: 220px;
+    --review-min-size: 400px;
   }
   .history-changes-review {
     --pane-min-size: 175px;
