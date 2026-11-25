@@ -15,6 +15,22 @@ export function chooseSelection(
   view: View,
   current: WorkspaceSelection | null,
 ): WorkspaceSelection | null {
+  if (current?.kind === "file") {
+    const available = new Set(
+      snapshot.status.files.filter(current.staged ? staged : unstaged).map((file) => file.id),
+    );
+    const ids = new Set([...current.ids].filter((id) => available.has(id)));
+    if (ids.size || (!current.ids.size && available.has(current.id))) {
+      const id = ids.has(current.id) ? current.id : (ids.values().next().value ?? current.id);
+      const anchor = available.has(current.anchor) ? current.anchor : id;
+      return ids.size === current.ids.size && anchor === current.anchor
+        ? current
+        : selectFile(id, current.staged, ids, anchor);
+    }
+    const selected = snapshot.status.files.find((file) => file.id === current.id);
+    if (selected && (staged(selected) || unstaged(selected)))
+      return selectFile(selected.id, staged(selected));
+  }
   if (view === "history") {
     if (
       current?.kind === "changes" &&
@@ -33,22 +49,6 @@ export function chooseSelection(
         : (snapshot.commits.find((commit) => commit.id === snapshot.status.head)?.id ??
           snapshot.commits[0]?.id);
     return id ? { kind: "commit", id } : null;
-  }
-  if (current?.kind === "file") {
-    const available = new Set(
-      snapshot.status.files.filter(current.staged ? staged : unstaged).map((file) => file.id),
-    );
-    const ids = new Set([...current.ids].filter((id) => available.has(id)));
-    if (ids.size || (!current.ids.size && available.has(current.id))) {
-      const id = ids.has(current.id) ? current.id : (ids.values().next().value ?? current.id);
-      const anchor = available.has(current.anchor) ? current.anchor : id;
-      return ids.size === current.ids.size && anchor === current.anchor
-        ? current
-        : selectFile(id, current.staged, ids, anchor);
-    }
-    const selected = snapshot.status.files.find((file) => file.id === current.id);
-    if (selected && (staged(selected) || unstaged(selected)))
-      return selectFile(selected.id, staged(selected));
   }
   const file = snapshot.status.files.find(unstaged) ?? snapshot.status.files.find(staged);
   return file ? selectFile(file.id, !unstaged(file)) : null;

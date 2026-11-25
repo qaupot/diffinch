@@ -33,9 +33,11 @@ try {
   const inspections = requests.filter(({ command }) => command === "inspect_file");
   const operations = requests.filter(({ command }) => command === "git_action");
   const searches = requests.filter(({ command }) => command === "search_commits");
+  const signingResponses = requests.filter(({ command }) => command === "answer_signing_prompt");
   const pages = requests.filter(({ command }) => command === "history_page");
   if (
-    searches.length +
+    signingResponses.length +
+      searches.length +
       pages.length +
       actions.length +
       accountRequests.length +
@@ -60,6 +62,7 @@ try {
     const inspectionKinds = ${JSON.stringify(Object.fromEntries(inspections.map(({ request }) => [request.kind, true])))} satisfies Record<Git.FileInspectionRequest["kind"], true>;
     const searches = ${JSON.stringify(searches.map(({ request }) => request))} satisfies Git.CommitSearchRequest[];
     const pages = ${JSON.stringify(pages.map(({ request }) => request))} satisfies Git.HistoryPageRequest[];
+    const signingResponses = ${JSON.stringify(signingResponses.map(({ request }) => request))} satisfies Git.SigningResponse[];
     const operations = ${JSON.stringify(operations.map(({ request }) => request))} satisfies Git.GitActionRequest[];
     const kinds = ${JSON.stringify(kinds)} satisfies Record<Git.Action["kind"], true>;
     const toolKinds = ${JSON.stringify(toolKinds)} satisfies Record<Tools.RepositoryToolAction["kind"], true>;

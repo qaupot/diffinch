@@ -41,7 +41,8 @@ export function useRepositoryDiff(
     selection?.kind === "file"
       ? repo.status.files.find((candidate) => candidate.id === selection.id)
       : undefined;
-  const conflictFile = view === "changes" && file?.conflict && !file.submodule ? file : null;
+  const conflictFile =
+    (view === "changes" || view === "history") && file?.conflict && !file.submodule ? file : null;
   const conflictId = conflictFile?.id;
   const mutableRevision =
     selection?.kind === "commit" && !previewDiff?.images?.length ? 0 : diffRevision;

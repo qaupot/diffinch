@@ -285,9 +285,6 @@
     "url": "https://example.invalid/repo.git"
   },
   {
-    "kind": "configureMacPinentry"
-  },
-  {
     "kind": "saveSettings",
     "settings": {
       "name": "Contract Author",
@@ -548,6 +545,50 @@
       ],
       "offset": 160,
       "limit": 160
+    }
+  },
+  {
+    "command": "git_action",
+    "request": {
+      "id": "signed-commit",
+      "action": {
+        "kind": "commit",
+        "summary": "Signed commit",
+        "description": "",
+        "sign": true,
+        "amend": null
+      },
+      "interactiveSigning": true
+    }
+  },
+  {
+    "command": "git_action",
+    "request": {
+      "id": "external-signer",
+      "action": {
+        "kind": "commit",
+        "summary": "Signed commit",
+        "description": "",
+        "sign": true,
+        "amend": null
+      },
+      "interactiveSigning": false
+    }
+  },
+  {
+    "command": "answer_signing_prompt",
+    "request": {
+      "id": "signed-commit",
+      "promptId": 1,
+      "passphrase": "disposable-test-passphrase"
+    }
+  },
+  {
+    "command": "answer_signing_prompt",
+    "request": {
+      "id": "signed-commit",
+      "promptId": 2,
+      "passphrase": null
     }
   }
 ]

@@ -73,6 +73,28 @@ impl Repo {
     }
 
     pub fn action(&self, action: Action) -> Result<&'static str> {
+        self.action_inner(action, None)
+    }
+
+    pub fn action_with_signing(
+        &self,
+        action: Action,
+        prompt: &super::SigningPromptHandler<'_>,
+    ) -> Result<&'static str> {
+        if matches!(action, Action::Commit { sign: true, .. })
+            && self.settings()?.signing_format == "openpgp"
+        {
+            self.action_inner(action, Some(prompt))
+        } else {
+            self.action(action)
+        }
+    }
+
+    fn action_inner(
+        &self,
+        action: Action,
+        prompt: Option<&super::SigningPromptHandler<'_>>,
+    ) -> Result<&'static str> {
         let message = match action {
             Action::OpenEditor { file, editor } => {
                 self.open_editor(&file, editor)?;
@@ -172,6 +194,14 @@ impl Repo {
                     }
                 }
                 let mut git = self.command();
+                #[cfg(unix)]
+                let signing = prompt
+                    .map(|_| super::signing::Signing::configure(self, &mut git))
+                    .transpose()?;
+                #[cfg(not(unix))]
+                if prompt.is_some() {
+                    return Err("inAppSigningUnavailable".into());
+                }
                 git.arg("commit")
                     .arg(if sign { "--gpg-sign" } else { "--no-gpg-sign" });
                 if amend.is_some() {
@@ -183,7 +213,16 @@ impl Repo {
                 } else {
                     format!("{}\n\n{}\n", summary.trim(), description.trim_end())
                 };
-                execute(git, &[], Some(message.as_bytes())).map_err(|mut error| {
+                #[cfg(unix)]
+                let result = match (signing, prompt) {
+                    (Some(signing), Some(prompt)) => {
+                        signing.execute(git, message.as_bytes(), prompt)
+                    }
+                    _ => execute(git, &[], Some(message.as_bytes())).map(|_| ()),
+                };
+                #[cfg(not(unix))]
+                let result = execute(git, &[], Some(message.as_bytes())).map(|_| ());
+                result.map_err(|mut error| {
                     if sign
                         && error.key == "gitOutput"
                         && error.detail.as_deref().is_some_and(needs_pinentry)
@@ -441,15 +480,6 @@ impl Repo {
             Action::SaveSettings { settings } => {
                 self.save_settings(settings)?;
                 "settingsSaved"
-            }
-            Action::ConfigureMacPinentry => {
-                #[cfg(target_os = "macos")]
-                {
-                    super::pinentry::configure(self)?;
-                    "macPinentryConfigured"
-                }
-                #[cfg(not(target_os = "macos"))]
-                return Err("gpgNeedsPinentry".into());
             }
             Action::ConfigureCredentialHelper {
                 remote,

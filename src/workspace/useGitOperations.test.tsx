@@ -13,7 +13,7 @@ import { useWorkspaceDialogs } from "./useWorkspaceDialogs";
 
 vi.mock("../lib/git", async (original) => ({
   ...(await original<typeof import("../lib/git")>()),
-  mac: true,
+  inAppSigning: true,
   git: {
     action: vi.fn(),
     snapshot: vi.fn(),
@@ -24,11 +24,14 @@ vi.mock("../lib/git", async (original) => ({
     fetch: vi.fn(),
     discardPlan: vi.fn(),
     cancelTransfer: vi.fn().mockResolvedValue(undefined),
+    answerSigningPrompt: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
 beforeEach(() => {
   vi.mocked(git.action).mockReset();
+  vi.mocked(git.answerSigningPrompt).mockReset().mockResolvedValue(undefined);
+  vi.mocked(git.cancelTransfer).mockClear();
   vi.mocked(git.fetch).mockReset();
   vi.mocked(git.discardPlan).mockReset();
   vi.mocked(git.snapshot).mockResolvedValue(snapshot());
@@ -321,33 +324,132 @@ it("preserves the draft when a hook or signing operation rejects the commit", as
   expect(result.current.activity.busy).toBe(false);
 });
 
-it("offers macOS pinentry setup after a failed prompt and keeps the signed draft for retry", async () => {
-  vi.mocked(git.action).mockRejectedValueOnce({ key: "gpgNeedsPinentry" });
+it("does not open a passphrase dialog when GPG signs without one", async () => {
+  vi.mocked(git.action).mockResolvedValueOnce("commitCreated");
+  const { result } = setup();
+  await act(() => result.current.operations.action({ ...commit, sign: true }));
+  expect(result.current.operations.signing.prompt).toBeNull();
+  expect(git.answerSigningPrompt).not.toHaveBeenCalled();
+  expect(git.action).toHaveBeenCalledOnce();
+});
+
+it("keeps the dialog open for a bad-passphrase retry within the same commit", async () => {
+  const native = deferred<MessageKey>();
+  vi.mocked(git.action).mockReturnValueOnce(native.promise);
   const { result } = setup();
   act(() => {
     result.current.draft.setSummary(commit.summary);
-    result.current.draft.setDescription(commit.description);
     result.current.draft.setSign(true);
   });
-  const signed = { ...commit, sign: true };
-  await act(() => result.current.operations.action(signed));
-  expect(result.current.dialogs.confirm?.action).toEqual({ kind: "configureMacPinentry" });
-  expect(git.action).toHaveBeenCalledTimes(1);
-
-  vi.mocked(git.action).mockRejectedValueOnce({ key: "macPinentryMissing" });
-  await act(() => result.current.operations.action(result.current.dialogs.confirm!.action, true));
-  expect(result.current.dialogs.modalError?.key).toBe("macPinentryMissing");
-  vi.mocked(git.action).mockResolvedValueOnce("macPinentryConfigured");
-  await act(() => result.current.operations.action(result.current.dialogs.confirm!.action, true));
-  expect(result.current.dialogs.modal).toBeNull();
+  let pending!: Promise<void>;
+  act(() => {
+    pending = result.current.operations.action({ ...commit, sign: true });
+  });
+  expect(result.current.operations.signing.prompt).toBeNull();
+  const [, , id, , onPrompt] = vi.mocked(git.action).mock.calls[0];
+  act(() => onPrompt!({ promptId: 1, retry: false }));
+  expect(result.current.operations.signing.prompt?.busy).toBe(false);
+  await act(() => result.current.operations.signing.answer("wrong passphrase"));
+  expect(result.current.operations.signing.prompt?.busy).toBe(true);
+  expect(git.answerSigningPrompt).toHaveBeenCalledWith({
+    id,
+    promptId: 1,
+    passphrase: "wrong passphrase",
+  });
+  act(() => onPrompt!({ promptId: 2, retry: true }));
+  expect(result.current.operations.signing.prompt?.error?.key).toBe("incorrectSigningPassphrase");
+  expect(result.current.operations.signing.prompt?.busy).toBe(false);
   expect(result.current.draft.summary).toBe(commit.summary);
-  expect(result.current.draft.description).toBe(commit.description);
-  expect(result.current.draft.sign).toBe(true);
-  expect(git.action).toHaveBeenCalledTimes(3);
-
-  vi.mocked(git.action).mockResolvedValueOnce("commitCreated");
-  await act(() => result.current.operations.action(signed));
+  await act(() => result.current.operations.signing.answer("correct passphrase"));
+  expect(git.answerSigningPrompt).toHaveBeenLastCalledWith({
+    id,
+    promptId: 2,
+    passphrase: "correct passphrase",
+  });
+  await act(async () => {
+    native.resolve("commitCreated");
+    await pending;
+  });
+  expect(result.current.operations.signing.prompt).toBeNull();
   expect(result.current.draft.summary).toBe("");
+  expect(result.current.activity.busy).toBe(false);
+  expect(git.action).toHaveBeenCalledOnce();
+  act(() => onPrompt!({ promptId: 3, retry: true }));
+  expect(result.current.operations.signing.prompt).toBeNull();
+});
+
+it("cancels a waiting signing operation without losing the draft", async () => {
+  const native = deferred<MessageKey>();
+  vi.mocked(git.action).mockReturnValueOnce(native.promise);
+  const { result } = setup();
+  act(() => result.current.draft.setSummary(commit.summary));
+  let pending!: Promise<void>;
+  act(() => {
+    pending = result.current.operations.action({ ...commit, sign: true });
+  });
+  const [, , id, , onPrompt] = vi.mocked(git.action).mock.calls[0];
+  act(() => onPrompt!({ promptId: 1, retry: false }));
+  await act(() => result.current.operations.signing.answer(null));
+  expect(git.cancelTransfer).toHaveBeenCalledWith(id);
+  await act(async () => {
+    native.reject({ key: "operationInterrupted" });
+    await pending;
+  });
+  expect(result.current.draft.summary).toBe(commit.summary);
+  expect(result.current.activity.busy).toBe(false);
+  expect(result.current.operations.signing.prompt).toBeNull();
+  expect(git.action).toHaveBeenCalledOnce();
+});
+
+it("cancels signing on unmount and ignores late prompts", async () => {
+  const native = deferred<MessageKey>();
+  vi.mocked(git.action).mockReturnValueOnce(native.promise);
+  const { result, unmount } = setup();
+  let pending!: Promise<void>;
+  act(() => {
+    pending = result.current.operations.action({ ...commit, sign: true });
+  });
+  const [, , id, , onPrompt] = vi.mocked(git.action).mock.calls[0];
+  unmount();
+  expect(git.cancelTransfer).toHaveBeenCalledWith(id);
+  onPrompt!({ promptId: 1, retry: false });
+  native.reject({ key: "operationInterrupted" });
+  await pending;
+  expect(git.answerSigningPrompt).not.toHaveBeenCalled();
+});
+
+it("shows reply errors in the open dialog and preserves the draft after a fatal signing error", async () => {
+  const native = deferred<MessageKey>();
+  vi.mocked(git.action).mockReturnValueOnce(native.promise);
+  vi.mocked(git.answerSigningPrompt).mockRejectedValueOnce({ key: "invalidSigningPassphrase" });
+  const { result } = setup();
+  act(() => result.current.draft.setSummary(commit.summary));
+  let pending!: Promise<void>;
+  act(() => {
+    pending = result.current.operations.action({ ...commit, sign: true });
+  });
+  const [, , , , onPrompt] = vi.mocked(git.action).mock.calls[0];
+  act(() => onPrompt!({ promptId: 1, retry: false }));
+  await act(() => result.current.operations.signing.answer("too long"));
+  expect(result.current.operations.signing.prompt?.error?.key).toBe("invalidSigningPassphrase");
+  expect(result.current.operations.signing.prompt?.busy).toBe(false);
+  await act(async () => {
+    native.reject({ key: "gpgSigningFailed" });
+    await pending;
+  });
+  expect(result.current.operations.signing.prompt).toBeNull();
+  expect(result.current.draft.summary).toBe(commit.summary);
+  expect(result.current.notice?.message.key).toBe("gpgSigningFailed");
+});
+
+it.each(["ssh", "x509"])("keeps the configured %s signer", async (signingFormat) => {
+  const initial = snapshot();
+  initial.settings.signingFormat = signingFormat;
+  vi.mocked(git.action).mockResolvedValueOnce("commitCreated");
+  const { result } = setup(initial);
+  await act(() => result.current.operations.action({ ...commit, sign: true }));
+  expect(result.current.operations.signing.prompt).toBeNull();
+  expect(vi.mocked(git.action).mock.calls[0]).toHaveLength(4);
 });
 
 it("cancels a long commit, preserves its draft, and refreshes without retrying", async () => {

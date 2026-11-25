@@ -2,6 +2,7 @@
 
 mod git;
 mod preferences;
+mod signing_prompts;
 mod watch;
 use git::{CredentialAccount, CredentialAccountRequest, CredentialTarget, CredentialUpdate};
 use git::{ToolKind, ToolState};
@@ -476,14 +477,52 @@ async fn git_action(
     path: String,
     request: git::GitActionRequest,
     progress: Channel<u8>,
+    signing: Channel<git::SigningPrompt>,
 ) -> CommandResult<&'static str> {
+    let id = request.id.clone();
     with_transfer(&app, request.id, progress, async |cancelled, progress| {
-        controlled_repo_worker(app.clone(), path, cancelled, progress, move |repo| {
-            repo.action(request.action)
+        let session = Arc::new(signing_prompts::Session::default());
+        let sessions = app.state::<signing_prompts::Sessions>();
+        if request.interactive_signing {
+            sessions
+                .0
+                .lock()
+                .map_err(|_| "workerLocked")?
+                .insert(id.clone(), session.clone());
+        }
+        let result = controlled_repo_worker(app.clone(), path, cancelled, progress, move |repo| {
+            if request.interactive_signing {
+                repo.action_with_signing(request.action, &|retry, stopped| {
+                    session.ask(retry, stopped, |prompt| {
+                        signing
+                            .send(prompt)
+                            .map_err(|_| "signingPromptUnavailable".into())
+                    })
+                })
+            } else {
+                repo.action(request.action)
+            }
         })
-        .await
+        .await;
+        sessions.0.lock().map_err(|_| "workerLocked")?.remove(&id);
+        result
     })
     .await
+}
+
+#[tauri::command]
+fn answer_signing_prompt(
+    sessions: State<'_, signing_prompts::Sessions>,
+    response: git::SigningResponse,
+) -> CommandResult<()> {
+    let session = sessions
+        .0
+        .lock()
+        .map_err(|_| "workerLocked")?
+        .get(&response.id)
+        .cloned()
+        .ok_or("staleSigningPrompt")?;
+    session.answer(response.prompt_id, response.passphrase)
 }
 
 #[tauri::command]
@@ -499,6 +538,7 @@ fn main() {
     tauri::Builder::default()
         .manage(GitGates::default())
         .manage(Transfers::default())
+        .manage(signing_prompts::Sessions::default())
         .manage(watch::RepositoryWatches::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
@@ -560,6 +600,7 @@ fn main() {
             credential_account,
             update_credentials,
             git_action,
+            answer_signing_prompt,
             inspect_file,
             repository_tools,
             working_state,

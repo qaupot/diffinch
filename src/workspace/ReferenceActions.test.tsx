@@ -334,6 +334,7 @@ it.each([
   const { repo, action } = await setup(initial);
   action.mockRejectedValue({ key: "staleHistoryAction" });
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
   fireEvent.click(screen.getByRole("button", { name: /^Source commit,/ }));
   fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
   fireEvent.click(
@@ -489,7 +490,7 @@ it("keeps the reviewed force-push destination when the repository refreshes duri
   expect(action).toHaveBeenCalledTimes(1);
 });
 
-it.each(["Compare", "File history", "Git LFS"])(
+it.each(["Compare", "File history", "Git LFS", "Commit graph", "Find", "Branches"])(
   "opens %s on demand and preserves the commit draft when returning to Changes",
   async (view) => {
     const repo = repository();
@@ -511,7 +512,12 @@ it.each(["Compare", "File history", "Git LFS"])(
     expect(inspection).not.toHaveBeenCalled();
     expect(tools).not.toHaveBeenCalled();
     if (view === "Git LFS") fireEvent.click(screen.getByRole("button", { name: "Repository" }));
-    fireEvent.click(screen.getByRole("button", { name: view }));
+    fireEvent.click(
+      within(screen.getByRole("complementary", { name: "Repository navigation" })).getByRole(
+        "button",
+        { name: view },
+      ),
+    );
     // Only the selected panel suspends; navigation stays available while it loads.
     expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Changes/ }).disabled).toBe(
       false,
@@ -527,11 +533,17 @@ it.each(["Compare", "File history", "Git LFS"])(
         expect.any(String),
         expect.any(Function),
       );
-    } else {
+    } else if (view === "Git LFS") {
       expect(
         await screen.findByRole("button", { name: "Enable LFS in this repository" }),
       ).toBeTruthy();
       expect(tools).toHaveBeenCalledWith(repo.path, "lfs");
+    } else if (view === "Branches") {
+      expect(await screen.findByRole("heading", { name: "Branches", level: 1 })).toBeTruthy();
+    } else {
+      expect(
+        await screen.findByRole("region", { name: view === "Find" ? "Find commits" : view }),
+      ).toBeTruthy();
     }
     fireEvent.click(screen.getByRole("button", { name: /^Changes/ }));
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" }).value).toBe(
@@ -621,6 +633,7 @@ it.each(deletions)(
     const region = within(screen.getByRole("region", { name: section }));
     expect(region.queryByRole("button", { name: remove })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: section }));
+    await screen.findByRole("heading", { name: section, level: 1 });
     expect(screen.queryByRole("button", { name: remove })).toBeNull();
   },
 );
@@ -628,6 +641,7 @@ it.each(deletions)(
 it("keeps a tall graph context menu inside the window at the pointer's edge", async () => {
   await setup();
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   fireEvent.contextMenu(row, { clientX: 0, clientY: innerHeight - 1 });
   const panel = screen.getByRole("button", { name: "Copy commit title" }).parentElement!;
@@ -646,6 +660,7 @@ it("copies the graph commit's title and SHA separately and reports clipboard fai
   const { repo } = await setup();
   const commit = repo.commits[0];
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   fireEvent.contextMenu(row);
   fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
@@ -684,6 +699,7 @@ it("shows the selected commit body beneath the graph and ignores superseded read
     .mockResolvedValueOnce("Earlier\r\nwork\r\n\r\n  First paragraph\r\n\r\nLast paragraph\r\n");
   await setup(repo);
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
   const graph = within(screen.getByRole("region", { name: "Commit graph" }));
   const description = () => graph.getByRole("region", { name: "Commit description" });
   const tipRow = graph.getByRole("button", { name: /^Saved work,/ });
@@ -718,6 +734,7 @@ it("shows references in the Labels column and leaves it empty on rows without re
   repo.status.files.push(fileChange("staged-notes", "A", "."));
   await setup(repo);
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
   const graph = within(screen.getByRole("region", { name: "Commit graph" }));
   const header = graph.getByText("Labels").closest(".graph-columns")!;
   expect(Array.from(header.children, (cell) => cell.textContent)).toEqual([
@@ -749,6 +766,7 @@ it.each(deletions)(
   async (_section, _name, remove, confirm, expected) => {
     const { repo, action } = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+    await screen.findByRole("region", { name: "Commit graph" });
     fireEvent.click(screen.getByRole("button", { name: /^Saved work,/ }));
     fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
     const graph = within(screen.getByRole("region", { name: "Commit graph" }));
@@ -810,6 +828,7 @@ it.each(deletions)(
   async (section, name, remove, confirm, expected) => {
     const { repo, action } = await setup();
     fireEvent.click(screen.getByRole("button", { name: section }));
+    await screen.findByRole("heading", { name: section, level: 1 });
     const target = screen
       .getAllByRole("button", { name: `Show ${name} in the commit graph` })
       .at(-1)!
@@ -912,6 +931,7 @@ it.each(["sidebar", "details", "history"])(
     const load = vi.spyOn(git, "remoteRefs").mockReturnValue(pending.promise);
     if (surface === "history") {
       fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+      await screen.findByRole("region", { name: "Commit graph" });
       const row = screen.getByRole("button", { name: /^Saved work,/ });
       fireEvent.contextMenu(row);
       fireEvent.change(screen.getByRole("combobox", { name: "Branch for actions" }), {
@@ -919,8 +939,10 @@ it.each(["sidebar", "details", "history"])(
       });
       fireEvent.click(screen.getByRole("button", { name: "Delete origin/main" }));
     } else {
-      if (surface === "details") fireEvent.click(screen.getByRole("button", { name: "Branches" }));
-      else expand("Remote origin");
+      if (surface === "details") {
+        fireEvent.click(screen.getByRole("button", { name: "Branches" }));
+        await screen.findByRole("heading", { name: "Branches", level: 1 });
+      } else expand("Remote origin");
       const targets = screen.getAllByRole("button", {
         name: "Show origin/main in the commit graph",
       });

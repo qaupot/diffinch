@@ -648,41 +648,51 @@ export const messages = {
     "GPG 암호가 필요합니다. gpg-agent.conf에서 그래픽 pinentry를 설정하고 gpgconf --reload gpg-agent를 실행한 후 커밋 서명을 다시 시도하세요.",
     "GPG のパスフレーズが必要です。gpg-agent.conf に GUI 版の pinentry を設定し、gpgconf --reload gpg-agent を実行してから、署名付きコミットを再試行してください。",
   ],
-  macPinentryQuestion: [
-    "GPG tried to ask for your passphrase in a terminal. Use pinentry-mac to open a passphrase dialog? This updates gpg-agent.conf for your macOS account and reloads the agent for all apps that use it.",
-    "GPG가 터미널에서 암호를 요청했습니다. pinentry-mac을 사용해 암호 입력 창을 열까요? macOS 계정의 gpg-agent.conf를 변경하고 이 에이전트를 사용하는 모든 앱에 설정을 다시 적용합니다.",
-    "GPG がターミナルでパスフレーズを要求しました。pinentry-mac の入力ダイアログを使いますか？ macOS アカウントの gpg-agent.conf を更新し、このエージェントを使うすべてのアプリに設定を反映します。",
+  signingPassphrase: ["GPG passphrase", "GPG 암호", "GPG パスフレーズ"],
+  signingPassphraseDescription: [
+    "GPG needs your key’s passphrase to sign this commit. Diffinch does not save your passphrase.",
+    "GPG가 이 커밋에 서명할 키의 암호를 요청했습니다. Diffinch는 암호를 저장하지 않습니다.",
+    "GPG がこのコミットに署名する鍵のパスフレーズを要求しています。Diffinch はパスフレーズを保存しません。",
   ],
-  useMacPinentry: ["Use pinentry-mac", "pinentry-mac 사용", "pinentry-mac を使う"],
-  macPinentryMissing: [
-    "Install pinentry-mac with brew install pinentry-mac, then click Use pinentry-mac again.",
-    "brew install pinentry-mac으로 설치한 후 ‘pinentry-mac 사용’을 다시 클릭하세요.",
-    "brew install pinentry-mac でインストールしてから、「pinentry-mac を使う」をもう一度クリックしてください。",
+  invalidSigningPassphrase: [
+    "The passphrase must be a single line of at most 4,096 bytes and can only be used with an OpenPGP signed commit. Check your signing settings and retry.",
+    "암호는 최대 4,096바이트의 한 줄이어야 하며 OpenPGP 커밋 서명에만 사용할 수 있습니다. 서명 설정을 확인하고 다시 시도하세요.",
+    "パスフレーズは 4,096 バイト以下の 1 行で、OpenPGP のコミット署名にのみ使用できます。署名設定を確認して再試行してください。",
   ],
-  macGpgconfMissing: [
-    "Could not match gpgconf to Git’s signing program. Use gpgconf from the same GnuPG installation to locate your agent configuration and reload it.",
-    "Git 서명 프로그램에 맞는 gpgconf를 찾을 수 없습니다. 같은 GnuPG 설치에 포함된 gpgconf로 에이전트 설정 경로를 확인하고 설정을 다시 불러오세요.",
-    "Git の署名プログラムに対応する gpgconf が見つかりません。同じ GnuPG に付属する gpgconf でエージェントの設定場所を確認し、設定を再読み込みしてください。",
+  incorrectSigningPassphrase: [
+    "Incorrect passphrase. Try again.",
+    "암호가 올바르지 않습니다. 다시 입력하세요.",
+    "パスフレーズが正しくありません。もう一度入力してください。",
   ],
-  macGpgHomeMissing: [
-    "Could not locate the GnuPG home directory. Check the output of gpgconf --list-dirs homedir.",
-    "GnuPG 홈 디렉터리를 찾을 수 없습니다. gpgconf --list-dirs homedir의 출력을 확인하세요.",
-    "GnuPG のホームディレクトリが見つかりません。gpgconf --list-dirs homedir の出力を確認してください。",
+  gpgSignerMissing: [
+    "Could not find the configured GPG signing program.",
+    "설정된 GPG 서명 프로그램을 찾을 수 없습니다.",
+    "設定された GPG 署名プログラムが見つかりません。",
   ],
-  macPinentryWriteFailed: [
-    "Could not update gpg-agent.conf. Set pinentry-program to the full path to pinentry-mac in that file, then run gpgconf --reload gpg-agent. {detail}",
-    "gpg-agent.conf를 변경할 수 없습니다. 해당 파일에서 pinentry-program을 pinentry-mac의 전체 경로로 설정하고 gpgconf --reload gpg-agent를 실행하세요. {detail}",
-    "gpg-agent.conf を更新できませんでした。そのファイルの pinentry-program に pinentry-mac の絶対パスを設定し、gpgconf --reload gpg-agent を実行してください。{detail}",
+  gpgSigningFailed: [
+    "GPG could not sign this commit. {detail}",
+    "GPG가 이 커밋에 서명하지 못했습니다. {detail}",
+    "GPG がこのコミットに署名できませんでした。{detail}",
   ],
-  macPinentryReloadFailed: [
-    "The passphrase dialog is configured. Run gpgconf --reload gpg-agent, then retry the signed commit.",
-    "암호 입력 창을 설정했습니다. gpgconf --reload gpg-agent를 실행한 후 커밋 서명을 다시 시도하세요.",
-    "入力ダイアログを設定しました。gpgconf --reload gpg-agent を実行してから、署名付きコミットを再試行してください。",
+  gpgUnsupportedPrompt: [
+    "GPG requested an unsupported prompt. Check your signing key and GPG configuration.",
+    "GPG가 지원하지 않는 입력을 요청했습니다. 서명 키와 GPG 설정을 확인하세요.",
+    "GPG が未対応の入力を要求しました。署名鍵と GPG の設定を確認してください。",
   ],
-  macPinentryConfigured: [
-    "GPG is set to use pinentry-mac. Retry the signed commit.",
-    "GPG가 pinentry-mac을 사용하도록 설정했습니다. 커밋 서명을 다시 시도하세요.",
-    "GPG に pinentry-mac を設定しました。署名付きコミットを再試行してください。",
+  signingPromptUnavailable: [
+    "The signing dialog is unavailable. Retry the commit.",
+    "서명 입력 창을 사용할 수 없습니다. 커밋을 다시 시도하세요.",
+    "署名の入力ダイアログを利用できません。コミットを再試行してください。",
+  ],
+  staleSigningPrompt: [
+    "This passphrase request has expired. Retry the commit.",
+    "암호 입력 요청이 만료되었습니다. 커밋을 다시 시도하세요.",
+    "このパスフレーズの要求は期限切れです。コミットを再試行してください。",
+  ],
+  inAppSigningUnavailable: [
+    "The in-app GPG passphrase dialog is available on macOS and Linux. Use your configured signing tool on this platform.",
+    "앱 내 GPG 암호 입력 창은 macOS와 Linux에서 사용할 수 있습니다. 이 플랫폼에서는 설정된 서명 도구를 사용하세요.",
+    "アプリ内の GPG パスフレーズ入力は macOS と Linux で利用できます。このプラットフォームでは設定済みの署名ツールを使用してください。",
   ],
   signingEnabled: ["Signing enabled", "서명 사용 중", "署名有効"],
   amendCommit: ["Amend commit", "커밋 수정", "コミットを修正"],

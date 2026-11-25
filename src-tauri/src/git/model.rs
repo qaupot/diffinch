@@ -7,9 +7,27 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitActionRequest {
     pub id: String,
     pub action: Action,
+    #[serde(default)]
+    pub interactive_signing: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SigningPrompt {
+    pub prompt_id: u32,
+    pub retry: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SigningResponse {
+    pub id: String,
+    pub prompt_id: u32,
+    pub passphrase: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -446,7 +464,6 @@ pub enum Action {
     SaveSettings {
         settings: Settings,
     },
-    ConfigureMacPinentry,
     ConfigureCredentialHelper {
         remote: String,
         destination: String,

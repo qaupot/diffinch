@@ -2,13 +2,14 @@ import type { CloneRequest } from "../dialogs/ActionDialog";
 import { errorMessage, useTranslation } from "../i18n";
 import type { MessageKey } from "../i18n/messages";
 import { readHiddenBranches, visibleHistory } from "../lib/branches";
-import { git, mac, type Action, type FileChange, type Snapshot } from "../lib/git";
+import { git, inAppSigning, type Action, type FileChange, type Snapshot } from "../lib/git";
 import type { useCommitDraft } from "./CommitComposer";
 import { chooseSelection } from "./selection";
 import type { WorkspaceNotice } from "./types";
 import type { GitActivity } from "./useGitActivity";
 import type { RepositoryState } from "./useRepositoryState";
 import type { WorkspaceDialogs } from "./useWorkspaceDialogs";
+import { useSigningPassphrase } from "./useSigningPassphrase";
 
 export function useGitOperations({
   repository,
@@ -39,6 +40,7 @@ export function useGitOperations({
   const { inFlight, setBusy, runTransfer } = activity;
   const { setModal, setModalError } = dialogs;
   const { setSign } = draft;
+  const signing = useSigningPassphrase(repo.path);
 
   async function confirmDiscard(file: FileChange) {
     if (!repo.path || restoring || inFlight.current) return;
@@ -95,6 +97,11 @@ export function useGitOperations({
     setBusy(true);
     let completed = false;
     try {
+      const interactiveSigning =
+        inAppSigning &&
+        next.kind === "commit" &&
+        next.sign &&
+        repo.settings.signingFormat === "openpgp";
       const key =
         next.kind === "fetch" || next.kind === "fetchPrune"
           ? await runTransfer("fetch", (id, progress) =>
@@ -102,7 +109,12 @@ export function useGitOperations({
             )
           : await runTransfer(
               "operation",
-              (id, progress) => git.action(repo.path, next, id, progress),
+              (id, progress) =>
+                interactiveSigning
+                  ? signing.run(id, repo.settings.signingKey, (onPrompt) =>
+                      git.action(repo.path, next, id, progress, onPrompt),
+                    )
+                  : git.action(repo.path, next, id, progress),
               next.kind === "push" || next.kind === "publish" || next.kind === "forcePush"
                 ? "pushingRepository"
                 : next.kind === "pull" || next.kind === "pullRebase"
@@ -167,20 +179,7 @@ export function useGitOperations({
           "forcePush",
           "deleteRemoteRef",
         ].includes(next.kind);
-      if (
-        !completed &&
-        mac &&
-        next.kind === "commit" &&
-        next.sign &&
-        message.key === "gpgNeedsPinentry"
-      ) {
-        dialogs.ask({
-          title: "signingSettings",
-          message: { key: "macPinentryQuestion" },
-          label: "useMacPinentry",
-          action: { kind: "configureMacPinentry" },
-        });
-      } else if (needsCredentials) {
+      if (needsCredentials) {
         const remote =
           "remote" in next && typeof next.remote === "string"
             ? next.remote
@@ -241,5 +240,5 @@ export function useGitOperations({
     }
   }
 
-  return { openRepo, action, cloneRepository, confirmDiscard };
+  return { openRepo, action, cloneRepository, confirmDiscard, signing };
 }

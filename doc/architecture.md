@@ -7,6 +7,9 @@ The frontend renders repository state and sends typed requests through `src/lib/
 | Location                                                                             | Responsibility                                                                   |
 | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
 | `src/workspace/RepositoryWorkspace.tsx`                                              | Compose the repository workspace and wire state to views                         |
+| `src/workspace/useCommitActions.ts`, `useReferenceActions.ts`                        | Prepare commit and reference actions, including reviewed confirmation targets    |
+| `src/workspace/useWorkspaceShortcuts.ts`                                             | Route keyboard shortcuts for the active workspace and respect open dialogs       |
+| `src/workspace/RepositoryDetails.tsx`                                                | Render branch, tag, stash, remote, worktree, and repository-tool details         |
 | `src/workspace/WorkspaceTitlebar.tsx`, `SyncToolbar.tsx`, `WorkspaceDialogHost.tsx`  | Workspace navigation, transfer controls, and dialog rendering                    |
 | `src/workspace/useRepositorySession.ts`                                              | Open repositories, active tab, and persisted session                             |
 | `src/workspace/useRepositoryState.ts`, `useRepositoryDiff.ts`, `useGitOperations.ts` | Refresh state, load diffs, and coordinate mutations                              |
@@ -54,6 +57,10 @@ Pass arguments through `Command` rather than building shell commands from user t
 Treat Git output as a protocol: preserve NUL-delimited paths, disable presentation settings that change parsed diffs, bound output and image sizes, and retain the existing encoding and truncation errors. Do not log credential-bearing URLs. Use the shared remote redaction function for every display surface.
 
 During a commit, the composer freezes the submitted draft. It clears that draft only after a successful commit; a failure preserves it. Async refreshes and file selection must remain scoped to the repository and request that produced them.
+
+`useCommitActions` and `useReferenceActions` prepare requests and confirmations from the reviewed snapshot. They send mutations through `useGitOperations`, which owns execution, signing prompts, refreshes, and error recovery. The workspace retains the shared draft, activity, and dialog state. Keyboard shortcuts read the latest view and callbacks, attach only for the active workspace, and yield to both workspace and app-level dialogs.
+
+The commit graph, commit search, repository details, comparison, and file-history panels load on demand. Each panel has its own Suspense boundary so navigation and the shared commit draft remain available while its code loads. Repository tools load separately within the details panel.
 
 Controlled workers install a scoped cancellation context on their blocking thread before repository discovery and gate acquisition. Nested Git subprocesses inherit it, including hooks and signing descendants. The context is restored when the operation exits, so a cancelled action cannot poison its recovery refresh. Git completion, cancellation, and release of the common-repository gate wake their waiters directly. Cancellation stays available until output readers finish, even if Git exits before a descendant closes its pipes. Commit searches cancel the previous native scan when the query changes. File inspection requests carry a concrete revision after catalog resolution; changing the repository, file, revision, or page cancels the old request and ignores its eventual response.
 

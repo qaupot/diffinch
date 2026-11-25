@@ -13,14 +13,14 @@ mod external_tools;
 mod file_history;
 mod images;
 mod model;
-#[cfg(target_os = "macos")]
-mod pinentry;
 mod process;
 mod push_hooks;
 mod rebase;
 mod refs;
 mod remotes;
 mod search;
+#[cfg(unix)]
+mod signing;
 mod staging;
 mod status;
 #[cfg(test)]
@@ -35,7 +35,8 @@ pub use file_history::{FileInspectionRequest, FileInspectionResult};
 pub use model::Action;
 pub use model::{
     AuthorPlan, Comparison, Conflict, Diff, DiffOptions, DiscardPlan, GitActionRequest,
-    HistoryPage, HistoryPageRequest, RebasePlan, RemoteRefKind, RemoteRefs, Snapshot, WorkingState,
+    HistoryPage, HistoryPageRequest, RebasePlan, RemoteRefKind, RemoteRefs, SigningPrompt,
+    SigningResponse, Snapshot, WorkingState,
 };
 pub use process::{
     check_operation, operation_cancellation, with_operation, Cancellation, Transfer,
@@ -50,6 +51,9 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+
+pub type SigningPromptHandler<'a> =
+    dyn Fn(bool, &Cancellation) -> Result<Option<String>> + Sync + 'a;
 
 pub type Result<T> = std::result::Result<T, GitError>;
 

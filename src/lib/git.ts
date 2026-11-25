@@ -27,6 +27,8 @@ import type {
   SearchField,
   Selection,
   Snapshot,
+  SigningPrompt,
+  SigningResponse,
   WorkingState,
 } from "./git-types";
 import type { RepositoryToolKind, RepositoryToolState } from "./repository-tools";
@@ -36,6 +38,7 @@ export const maxDiffPage = 3;
 
 export const native = "__TAURI_INTERNALS__" in window;
 export const mac = /Mac/.test(navigator.platform);
+export const inAppSigning = mac || /Linux/.test(navigator.platform);
 export const shortcut = mac ? "⌘" : "Ctrl+";
 export const historyPageSize = 160;
 export const historyLimit = 2000;
@@ -118,6 +121,8 @@ export const git = {
   fetch: (path: string, prune: boolean, id: string, progress: (percent: number) => void) =>
     desktop<MessageKey>("fetch_repository", { path, prune, id, progress: new Channel(progress) }),
   cancelTransfer: (id: string) => desktop<void>("cancel_transfer", { id }),
+  answerSigningPrompt: (response: SigningResponse) =>
+    desktop<void>("answer_signing_prompt", { response }),
   commitMessage: (path: string, id: string) => desktop<string>("commit_message", { path, id }),
   authorPlan: (path: string, id: string) => desktop<AuthorPlan>("author_plan", { path, id }),
   rebasePlan: (path: string, base: string, fromRoot: boolean) =>
@@ -159,10 +164,12 @@ export const git = {
     action: Action,
     id: string = crypto.randomUUID(),
     progress: (percent: number) => void = () => {},
+    signing?: (prompt: SigningPrompt) => void,
   ) =>
     desktop<MessageKey>("git_action", {
       path,
-      request: { action, id },
+      request: { action, id, interactiveSigning: !!signing },
       progress: new Channel(progress),
+      signing: new Channel<SigningPrompt>(signing ?? (() => {})),
     }),
 };

@@ -3708,6 +3708,99 @@ dialog::backdrop {
 .changes-inspector > .inspector-scroll {
   min-height: 14rem;
 }
+.history-changes-layout {
+  --pane-axis: height;
+  --pane-min-size: 220px;
+  --review-min-size: 360px;
+  --divider-width: 8px;
+  --pane-height: calc(100% - var(--divider-width));
+  --pane-half-height: calc(var(--pane-height) / 2);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows:
+    clamp(
+      min(var(--pane-min-size), var(--pane-half-height)),
+      var(--pane-preview-height, var(--history-height, 32%)),
+      max(var(--pane-half-height), calc(var(--pane-height) - var(--review-min-size)))
+    )
+    var(--divider-width) minmax(0, 1fr);
+}
+.history-changes-layout > .sidebar {
+  grid-row: 1 / -1;
+}
+.history-changes-layout > .graph-inspector {
+  border-right: 0;
+}
+.history-changes-layout > .pane-divider {
+  grid-column: 2;
+  cursor: row-resize;
+  border-inline: 0;
+  border-block: 1px solid var(--line-strong);
+}
+.history-changes-layout > .pane-divider::after {
+  width: 24px;
+  height: 2px;
+}
+.history-changes-layout > .pane-divider:is(:hover, :focus-visible, [data-resizing]) {
+  border-color: var(--accent);
+}
+.history-changes-review {
+  --pane-axis: width;
+  --pane-min-size: 240px;
+  --review-min-size: 300px;
+  --pane-width: calc(100% - var(--divider-width));
+  --pane-half-width: calc(var(--pane-width) / 2);
+  --pane-preview-width: initial;
+  display: grid;
+  grid-column: 2;
+  min-width: 0;
+  min-height: 0;
+  grid-template-columns:
+    clamp(
+      min(var(--pane-min-size), var(--pane-half-width)),
+      var(--pane-preview-width, var(--changes-width, 320px)),
+      max(var(--pane-half-width), calc(var(--pane-width) - var(--review-min-size)))
+    )
+    var(--divider-width) minmax(0, 1fr);
+}
+.history-changes-review > .changes-inspector {
+  border-right: 0;
+}
+.history-changes-layout .inspector-heading,
+.history-changes-review .review-header {
+  min-height: 54px;
+}
+.history-changes-layout .inspector-heading h2 {
+  font-size: 1rem;
+}
+.history-changes-review .inspector-heading > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.history-changes-review .inspector-heading p {
+  margin: 0;
+}
+.history-changes-review .inspector-scroll {
+  min-height: 160px;
+  padding-block: 10px;
+}
+.history-changes-review .file-groups {
+  --pane-preview-height: initial;
+}
+.history-changes-review .file-groups[data-resizable="true"] {
+  --pane-min-size: 64px;
+  --review-min-size: 64px;
+}
+@media (max-width: 47.5em) {
+  .history-changes-layout {
+    grid-template-columns: 50px minmax(0, 1fr);
+  }
+  .history-changes-review {
+    --pane-min-size: 175px;
+    --review-min-size: 220px;
+  }
+}
 @media (max-width: 64em) {
   .title-center {
     display: none;

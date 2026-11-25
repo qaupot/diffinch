@@ -10,7 +10,9 @@ export type CommitSearchRequest = {
   caseSensitive: boolean;
 };
 
-export type GitActionRequest = { id: string; action: Action };
+export type GitActionRequest = { id: string; action: Action; interactiveSigning?: boolean };
+export type SigningPrompt = { promptId: number; retry: boolean };
+export type SigningResponse = { id: string; promptId: number; passphrase: string | null };
 export type EditorCommand = { program: string; args: string[] };
 export type FileRevision = Commit & { path: string; previousPath: string | null; deleted: boolean };
 export type FileHistory = { commits: FileRevision[]; hasMore: boolean };
@@ -297,5 +299,4 @@ export type Action =
       helper: CredentialHelper | null;
       token: string;
     }
-  | { kind: "saveSettings"; settings: Settings }
-  | { kind: "configureMacPinentry" };
+  | { kind: "saveSettings"; settings: Settings };
