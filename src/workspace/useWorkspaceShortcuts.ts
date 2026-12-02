@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, type RefObject } from "react";
 import { mac } from "../lib/git";
+import { isComposing } from "../lib/keyboard";
 import type { View } from "./types";
 
 export function useWorkspaceShortcuts({
@@ -32,16 +33,11 @@ export function useWorkspaceShortcuts({
   onSettings: () => void;
 }) {
   const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || isComposing(event)) return;
     // App-level dialogs (including About) must also block repository actions.
     if (document.querySelector("dialog[open]")) return;
     if (event.key === "Escape" && !modalOpen) onDismiss();
-    if (
-      event.defaultPrevented ||
-      !(mac ? event.metaKey : event.ctrlKey) ||
-      event.altKey ||
-      modalOpen
-    )
-      return;
+    if (!(mac ? event.metaKey : event.ctrlKey) || event.altKey || modalOpen) return;
     const key = event.key.toLowerCase();
     if (isEmpty && key !== "o") return;
     if (key === "o") {
@@ -55,7 +51,16 @@ export function useWorkspaceShortcuts({
       onFind();
     } else if (key === "f") {
       event.preventDefault();
-      if (view === "history" || view === "find") {
+      if (
+        view === "history" ||
+        view === "find" ||
+        view === "activity" ||
+        view === "conflictDrafts" ||
+        view === "compare" ||
+        view === "syncPreview" ||
+        view === "reflog" ||
+        view === "fileHistory"
+      ) {
         searchInput.current?.focus();
         searchInput.current?.select();
       } else if (view === "changes") {

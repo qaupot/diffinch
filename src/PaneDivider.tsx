@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useTranslation } from "./i18n";
+import { isComposing } from "./lib/keyboard";
 
 export type PaneAxis = "width" | "height";
 
@@ -121,6 +122,14 @@ export default function PaneDivider({
   }
 
   function resizeWithKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      isComposing(event.nativeEvent)
+    )
+      return;
     const { min, max, value, axis, available } = measure(event.currentTarget);
     const step = event.shiftKey ? 40 : 10;
     switch (event.key) {
@@ -137,6 +146,7 @@ export default function PaneDivider({
         onResize(max, axis, available);
         break;
       case "Enter":
+        stopDrag(event.currentTarget);
         onResize(null, axis, available);
         break;
       case "Escape":

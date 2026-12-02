@@ -4,7 +4,7 @@ use super::{
         Settings, Snapshot, Stash, Status, Tag, WorkingState,
     },
     process::execute,
-    refs::validate_oid,
+    refs::{reference_text, validate_oid},
     remotes::redact_remote,
     string, Repo, Result, HISTORY_LIMIT, HISTORY_PAGE_SIZE,
 };
@@ -83,7 +83,7 @@ impl Repo {
     ) -> Result<Snapshot> {
         let status = self.status()?;
         let push_lease = self.push_lease(&status)?;
-        let branches = self.text([
+        let branches = self.ref_text([
             "for-each-ref",
             "--sort=refname",
             "--format=%(HEAD)%09%(refname)%09%(upstream:short)%09%(symref)%09%(objectname)",
@@ -189,7 +189,7 @@ impl Repo {
             next_commit,
         } = self.read_history(&history_roots, 0, limit)?;
 
-        let remotes = self.text(["remote"])?;
+        let remotes = self.ref_text(["remote"])?;
         let remotes: Result<Vec<_>> = remotes
             .lines()
             .map(|name| {
@@ -319,24 +319,29 @@ impl Repo {
         if output.truncated {
             return Err("tooManyTags".into());
         }
-        let mut tags = std::collections::BTreeMap::new();
-        for (tip, reference) in string(&output.bytes)
+        let mut tags = std::collections::BTreeMap::<String, Tag>::new();
+        for (tip, reference) in reference_text(&output.bytes)?
             .lines()
             .filter_map(|line| line.split_once(' '))
         {
             if let Some(name) = reference.strip_prefix("refs/tags/") {
                 if let Some(name) = name.strip_suffix("^{}") {
-                    tags.insert(name.to_owned(), tip.to_owned());
+                    if let Some(tag) = tags.get_mut(name) {
+                        tag.tip = tip.to_owned();
+                    }
                 } else {
-                    tags.entry(name.to_owned())
-                        .or_insert_with(|| tip.to_owned());
+                    tags.insert(
+                        name.to_owned(),
+                        Tag {
+                            name: name.to_owned(),
+                            tip: tip.to_owned(),
+                            object_id: tip.to_owned(),
+                        },
+                    );
                 }
             }
         }
-        Ok(tags
-            .into_iter()
-            .map(|(name, tip)| Tag { name, tip })
-            .collect())
+        Ok(tags.into_values().collect())
     }
 }
 
@@ -347,7 +352,7 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
         .filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
         if let Some(header) = record.strip_prefix(b"# ") {
-            if let Some((key, value)) = string(header).split_once(' ') {
+            if let Some((key, value)) = reference_text(header)?.split_once(' ') {
                 match key {
                     "branch.head" if value != "(detached)" => status.branch = Some(value.into()),
                     "branch.oid" if value != "(initial)" => status.head = Some(value.into()),
@@ -398,10 +403,16 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
             id.push('.');
             id.push_str(&URL_SAFE_NO_PAD.encode(original));
         }
+        let current_path = path.strip_suffix(b"/").unwrap_or(path);
         status.files.push(FileChange {
             id,
-            path: string(path.strip_suffix(b"/").unwrap_or(path)),
+            path: string(current_path),
             original_path: original.map(string),
+            // File history accepts UTF-8 paths. Never turn an unrepresentable
+            // name into the valid replacement-character name of another file.
+            history_path: std::str::from_utf8(original.unwrap_or(current_path))
+                .ok()
+                .map(str::to_owned),
             index,
             worktree,
             conflict,
@@ -411,4 +422,87 @@ fn parse_status(bytes: &[u8]) -> Result<Status> {
         });
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_headers_reject_unrepresentable_names_but_keep_valid_unicode() {
+        for output in [
+            b"# branch.head same\xff\0".as_slice(),
+            b"# branch.upstream origin/same\xff\0",
+        ] {
+            assert_eq!(
+                parse_status(output).err().map(|error| error.key),
+                Some("referenceEncoding")
+            );
+        }
+        let status = parse_status(
+            "# branch.head 한글\u{fffd}\0# branch.upstream origin/日本語\u{fffd}\0".as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(status.branch.as_deref(), Some("한글\u{fffd}"));
+        assert_eq!(status.upstream.as_deref(), Some("origin/日本語\u{fffd}"));
+    }
+
+    #[test]
+    fn history_paths_never_substitute_lossy_display_names() {
+        let mut output = b"? same\xff.txt\0? same\xfe.txt\0".to_vec();
+        output.extend_from_slice("? same\u{fffd}.txt\0".as_bytes());
+        let files = parse_status(&output).unwrap().files;
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|file| file.path == "same\u{fffd}.txt"));
+        assert_eq!(files[0].history_path, None);
+        assert_eq!(files[1].history_path, None);
+        assert_eq!(files[2].history_path.as_deref(), Some("same\u{fffd}.txt"));
+        assert_ne!(files[0].id, files[1].id);
+        assert_ne!(files[1].id, files[2].id);
+    }
+
+    #[test]
+    fn history_paths_remove_gits_directory_marker_without_decoding_lossily() {
+        let files = parse_status(b"? nested/\0? nested\xff/\0").unwrap().files;
+        assert_eq!(files[0].path, "nested");
+        assert_eq!(files[0].history_path.as_deref(), Some("nested"));
+        assert_eq!(files[1].path, "nested\u{fffd}");
+        assert!(files[1].history_path.is_none());
+    }
+
+    #[test]
+    fn renamed_history_paths_use_the_exact_source_and_keep_valid_replacement_characters() {
+        let cases: &[(&[u8], &[u8], Option<&str>)] = &[
+            (b"new.txt", b"old\xff.txt", None),
+            (b"new\xff.txt", b"old.txt", Some("old.txt")),
+            (
+                b"new.txt",
+                "old\u{fffd}.txt".as_bytes(),
+                Some("old\u{fffd}.txt"),
+            ),
+            (
+                b"new.txt",
+                "--old\n한글.txt".as_bytes(),
+                Some("--old\n한글.txt"),
+            ),
+        ];
+        for (path, original, expected) in cases {
+            let mut output = format!(
+                "2 R. N... 100644 100644 100644 {} {} R100 ",
+                "a".repeat(40),
+                "a".repeat(40),
+            )
+            .into_bytes();
+            output.extend_from_slice(path);
+            output.push(0);
+            output.extend_from_slice(original);
+            output.push(0);
+            let file = parse_status(&output).unwrap().files.remove(0);
+            assert_eq!(file.history_path.as_deref(), *expected);
+            assert_eq!(
+                file.original_path.as_deref(),
+                Some(string(original).as_str())
+            );
+        }
+    }
 }

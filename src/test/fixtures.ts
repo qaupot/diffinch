@@ -5,6 +5,7 @@ export function fileChange(id: string, index = ".", worktree = "M"): FileChange 
     id,
     path: `${id}.txt`,
     originalPath: null,
+    historyPath: `${id}.txt`,
     index,
     worktree,
     conflict: false,

@@ -93,6 +93,85 @@ fn root_commit_reviews_ignore_the_log_show_root_preference() {
     assert_eq!(history["commits"][0]["id"], id);
 }
 
+#[cfg(unix)]
+#[test]
+fn parsed_commit_reviews_do_not_run_configured_signature_verifiers() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let (dir, repo) = repo();
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n";
+    commit_file(&repo, "image.svg", svg, "Base image");
+    let tree = repo.text(["write-tree"]).unwrap();
+    // Signature-shaped data is sufficient to make Git invoke its verifier.
+    // The test needs no signing key, keyring, or external crypto process.
+    let raw = format!(
+        "tree {tree}\nauthor Test <test@example.invalid> 1700000000 +0000\ncommitter Test <test@example.invalid> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n invalid\n -----END PGP SIGNATURE-----\n\nSigned fixture\n\ngit-subtree-dir: vendor\n"
+    );
+    let mut hash = repo.command();
+    hash.args(["hash-object", "-t", "commit", "-w", "--stdin"]);
+    let id = string(trim_line(
+        &execute(hash, &[], Some(raw.as_bytes())).unwrap().bytes,
+    ));
+    repo.run(["update-ref", "HEAD", &id]).unwrap();
+    let git_dir = repo.git_dir().unwrap();
+    let verifier = git_dir.join("test-verifier");
+    fs::write(
+        &verifier,
+        "#!/bin/sh\nprintf 'unexpected signature verifier\\n' >&2\nprintf x >> \"$(dirname \"$0\")/verifier-called\"\nexit 1\n",
+    ).unwrap();
+    fs::set_permissions(&verifier, fs::Permissions::from_mode(0o700)).unwrap();
+    repo.run(["config", "gpg.program", verifier.to_str().unwrap()])
+        .unwrap();
+    repo.run(["config", "log.showSignature", "true"]).unwrap();
+    fs::write(dir.path().join("image.svg"), "staged draft\n").unwrap();
+    repo.run(["add", "--", "image.svg"]).unwrap();
+    fs::write(dir.path().join("image.svg"), "working draft\n").unwrap();
+    let index = fs::read(git_dir.join("index")).unwrap();
+    let config = fs::read(git_dir.join("config")).unwrap();
+
+    for patch in [
+        repo.history_diff(&id, DiffOptions::default()).unwrap(),
+        repo.file_revision_diff(&id, "image.svg", None, DiffOptions::default())
+            .unwrap(),
+    ] {
+        assert!(
+            patch
+                .text
+                .starts_with("diff --git a/image.svg b/image.svg\n"),
+            "{}",
+            patch.text
+        );
+        assert!(patch.text.contains(&format!("+{svg}")));
+        let images = serde_json::to_value(patch.images).unwrap();
+        assert_eq!(images[0]["path"], "image.svg");
+        assert!(images[0]["before"].is_null());
+        assert!(images[0]["after"]["dataUrl"].is_string());
+    }
+    assert_eq!(
+        repo.commit_message(&id).unwrap(),
+        "Signed fixture\n\ngit-subtree-dir: vendor\n"
+    );
+    let history = serde_json::to_value(repo.file_history(&id, "image.svg", 100).unwrap()).unwrap();
+    assert_eq!(history["commits"][0]["id"], id);
+    fs::create_dir(dir.path().join("vendor")).unwrap();
+    fs::create_dir(dir.path().join("unexpected signature verifier")).unwrap();
+    let subtrees = serde_json::to_value(
+        repo.repository_tools(extensions::ToolKind::Subtrees)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(subtrees["items"].as_array().unwrap().len(), 1);
+    assert_eq!(subtrees["items"][0]["prefix"], "vendor");
+    assert!(!git_dir.join("verifier-called").exists());
+    assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), id);
+    assert_eq!(fs::read(git_dir.join("index")).unwrap(), index);
+    assert_eq!(fs::read(git_dir.join("config")).unwrap(), config);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("image.svg")).unwrap(),
+        "working draft\n"
+    );
+}
+
 #[test]
 fn preserves_indentation_on_the_first_line_of_an_amended_description() {
     let (_dir, repo) = repo();
@@ -1343,6 +1422,7 @@ fn limits_combined_untracked_diffs_and_handles_staged_renames() {
     let renamed = repo.status().unwrap().files.remove(0);
     let worktree = repo.diff(&renamed.id, false).unwrap();
     repo.action(Action::Hunk {
+        context: Default::default(),
         id: renamed.id,
         staged: false,
         index: 0,
@@ -1900,6 +1980,100 @@ fn unstaging_a_copy_preserves_the_sources_staged_changes() {
 }
 
 #[test]
+fn staging_a_conflicted_file_replaced_by_a_directory_preserves_unselected_children() {
+    for (name, batch, with_child) in [
+        ("[entry]", false, false),
+        ("[entry]", true, false),
+        ("nested/검색[entry]", true, true),
+    ] {
+        let (dir, repo) = repo();
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        commit_file(&repo, name, "base\n", "Base");
+        commit_file(&repo, "other-conflict", "base\n", "Second base");
+        repo.run(["switch", "-c", "other"]).unwrap();
+        commit_file(&repo, name, "other\n", "Other");
+        commit_file(&repo, "other-conflict", "other\n", "Second other");
+        repo.run(["switch", "main"]).unwrap();
+        commit_file(&repo, name, "main\n", "Main");
+        commit_file(&repo, "other-conflict", "main\n", "Second main");
+        assert!(repo.run(["merge", "other"]).is_err());
+        let other_conflict = repo
+            .run(["ls-files", "--unmerged", "-z", "--", "other-conflict"])
+            .unwrap()
+            .bytes;
+        assert!(!other_conflict.is_empty());
+        std::fs::write(dir.path().join("separate"), "staged draft\n").unwrap();
+        repo.run(["add", "--", "separate"]).unwrap();
+        std::fs::write(dir.path().join("separate"), "working draft\n").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("one"), "keep untracked\n").unwrap();
+        std::fs::write(path.join("two"), "optional selection\n").unwrap();
+        let files = repo.status().unwrap().files;
+        let conflict = files.iter().find(|file| file.path == name).unwrap();
+        assert!(conflict.conflict);
+        let child_name = format!("{name}/two");
+        let child = files.iter().find(|file| file.path == child_name).unwrap();
+        let index = repo.run(["ls-files", "--stage", "-z"]).unwrap().bytes;
+        assert!(repo
+            .action(Action::StageFiles {
+                ids: vec![child.id.clone()],
+            })
+            .is_err_and(|error| error.key == "overlappingIndexChanges"));
+        assert_eq!(
+            repo.run(["ls-files", "--stage", "-z"]).unwrap().bytes,
+            index
+        );
+        let action = if batch {
+            Action::StageFiles {
+                ids: files
+                    .iter()
+                    .filter(|file| file.path == name || (with_child && file.path == child_name))
+                    .map(|file| file.id.clone())
+                    .collect(),
+            }
+        } else {
+            Action::Stage {
+                id: conflict.id.clone(),
+            }
+        };
+        repo.action(action).unwrap();
+        let staged = repo
+            .run(["--literal-pathspecs", "ls-files", "-z", "--", name])
+            .unwrap()
+            .bytes;
+        assert_eq!(
+            staged,
+            if with_child {
+                format!("{child_name}\0").into_bytes()
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(
+            repo.run(["ls-files", "--unmerged", "-z", "--", "other-conflict"])
+                .unwrap()
+                .bytes,
+            other_conflict
+        );
+        assert_eq!(repo.text(["show", ":separate"]).unwrap(), "staged draft");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("separate")).unwrap(),
+            "working draft\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("one")).unwrap(),
+            "keep untracked\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("two")).unwrap(),
+            "optional selection\n"
+        );
+    }
+}
+
+#[test]
 fn unstaging_preserves_unresolved_index_entries() {
     let (dir, repo) = repo();
     commit_file(&repo, "conflict", "base", "Base");
@@ -1952,6 +2126,7 @@ fn stage_and_reverse_one_hunk_and_reject_a_stale_patch() {
     let id = repo.status().unwrap().files.remove(0).id;
     let token = repo.diff(&id, false).unwrap().hunk_token.unwrap();
     repo.action(Action::Hunk {
+        context: Default::default(),
         id: id.clone(),
         staged: false,
         index: 1,
@@ -1962,6 +2137,7 @@ fn stage_and_reverse_one_hunk_and_reject_a_stale_patch() {
     .unwrap();
     assert!(repo
         .action(Action::Hunk {
+            context: Default::default(),
             id: id.clone(),
             staged: false,
             index: 1,
@@ -1975,6 +2151,7 @@ fn stage_and_reverse_one_hunk_and_reject_a_stale_patch() {
     assert!(staged.text.contains("+Second"));
     assert!(!staged.text.contains("+First"));
     repo.action(Action::Hunk {
+        context: Default::default(),
         id: id.clone(),
         staged: true,
         index: 0,
@@ -2008,6 +2185,7 @@ fn stages_and_unstages_selected_lines_without_changing_the_worktree() {
             .collect()
     };
     repo.action(Action::Hunk {
+        context: Default::default(),
         id: id.clone(),
         staged: false,
         index: 0,
@@ -2023,6 +2201,7 @@ fn stages_and_unstages_selected_lines_without_changing_the_worktree() {
 
     let staged = repo.diff(&id, true).unwrap();
     repo.action(Action::Hunk {
+        context: Default::default(),
         id,
         staged: true,
         index: 0,
@@ -2086,6 +2265,199 @@ fn compares_diverged_refs_by_merge_base_and_opens_renamed_files() {
         .files
         .iter()
         .any(|file| file.path == "main-only" && file.deletions == Some(1)));
+}
+
+#[test]
+fn selected_file_diffs_exclude_replacement_directory_contents() {
+    let (dir, repo) = repo();
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Selected</text></svg>\n";
+    let base = commit_file(&repo, "old.svg", svg, "Base image");
+    std::fs::rename(dir.path().join("old.svg"), dir.path().join("moved.svg")).unwrap();
+    std::fs::create_dir(dir.path().join("old.svg")).unwrap();
+    // The selected destination is itself inside the replacement directory.
+    std::fs::rename(
+        dir.path().join("moved.svg"),
+        dir.path().join("old.svg/selected.svg"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("old.svg/unrelated.svg"),
+        "<svg>Unrelated image</svg>\n",
+    )
+    .unwrap();
+    repo.action(Action::StageAll).unwrap();
+    let status = repo.status().unwrap();
+    let selected = status
+        .files
+        .iter()
+        .find(|file| file.path == "old.svg/selected.svg")
+        .unwrap();
+    let staged = repo.diff(&selected.id, true).unwrap();
+    assert_eq!(staged.text.matches("diff --git ").count(), 1);
+    assert!(!staged.text.contains("unrelated.svg"));
+    let images = serde_json::to_value(staged.images).unwrap();
+    assert_eq!(images.as_array().unwrap().len(), 1);
+    assert_eq!(images[0]["path"], "old.svg/selected.svg");
+    assert_eq!(images[0]["originalPath"], "old.svg");
+
+    commit(&repo, "Move image into replacement directory");
+    let target = repo.text(["rev-parse", "HEAD"]).unwrap();
+    let index_path = repo.git_dir().unwrap().join("index");
+    let index = std::fs::read(&index_path).unwrap();
+    std::fs::write(dir.path().join("old.svg/unrelated.svg"), "Unsaved draft\n").unwrap();
+    for (before, after, destination) in [
+        (&base, &target, "old.svg/selected.svg"),
+        (&target, &base, "old.svg"),
+    ] {
+        let comparison = repo.compare(before, after, false).unwrap();
+        assert_eq!(comparison.files.len(), 2);
+        let selected = comparison
+            .files
+            .iter()
+            .find(|file| file.path == destination)
+            .unwrap();
+        let patch = repo
+            .compare_file(before, after, &selected.id, DiffOptions::default())
+            .unwrap();
+        assert_eq!(patch.text.matches("diff --git ").count(), 1);
+        assert!(patch.text.contains("rename from "));
+        assert!(!patch.text.contains("unrelated.svg"));
+        let images = serde_json::to_value(patch.images).unwrap();
+        assert_eq!(images.as_array().unwrap().len(), 1);
+        assert_eq!(images[0]["path"], destination);
+        assert!(images[0]["before"]["dataUrl"].is_string());
+        assert!(images[0]["after"]["dataUrl"].is_string());
+    }
+    let revision = repo
+        .file_revision_diff(
+            &target,
+            "old.svg/selected.svg",
+            Some("old.svg"),
+            DiffOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(revision.text.matches("diff --git ").count(), 1);
+    assert!(!revision.text.contains("unrelated.svg"));
+    assert_eq!(revision.images.len(), 1);
+    assert_eq!(std::fs::read(index_path).unwrap(), index);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("old.svg/unrelated.svg")).unwrap(),
+        "Unsaved draft\n"
+    );
+}
+
+#[test]
+fn selected_file_diffs_keep_unusual_paths_literal_and_exact() {
+    let names = [
+        "nested/한글 [ab] name.svg",
+        "nested/[ab].svg",
+        "-name.svg",
+        #[cfg(unix)]
+        ":(exclude)*?.svg",
+        #[cfg(unix)]
+        "\\backslash.svg",
+        #[cfg(unix)]
+        "tab\tline\n.svg",
+    ];
+    for name in names {
+        let (dir, repo) = repo();
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let base = commit_file(&repo, name, "<svg>Selected file</svg>\n", "Base");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("unrelated.svg"), "<svg>Unrelated child</svg>\n").unwrap();
+        // These paths must not match the selected filename's glob characters.
+        std::fs::create_dir_all(dir.path().join("nested")).unwrap();
+        std::fs::write(dir.path().join("nested/a.svg"), "<svg>Other file</svg>\n").unwrap();
+        repo.action(Action::StageAll).unwrap();
+        commit(&repo, "Replace file with directory");
+        let target = repo.text(["rev-parse", "HEAD"]).unwrap();
+        for (before, after, deleted) in [(&base, &target, true), (&target, &base, false)] {
+            let comparison = repo.compare(before, after, false).unwrap();
+            let selected = comparison
+                .files
+                .iter()
+                .find(|file| file.path == name)
+                .unwrap();
+            assert!(selected.original_path.is_none());
+            let patch = repo
+                .compare_file(before, after, &selected.id, DiffOptions::default())
+                .unwrap();
+            assert_eq!(patch.text.matches("diff --git ").count(), 1, "{name:?}");
+            assert!(patch.text.contains("Selected file"), "{name:?}");
+            assert!(!patch.text.contains("Unrelated child"), "{name:?}");
+            assert!(!patch.text.contains("Other file"), "{name:?}");
+            let images = serde_json::to_value(patch.images).unwrap();
+            assert_eq!(images.as_array().unwrap().len(), 1, "{name:?}");
+            assert_eq!(images[0]["path"], name);
+            assert_eq!(images[0]["before"].is_null(), !deleted);
+            assert_eq!(images[0]["after"].is_null(), deleted);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_file_diffs_preserve_non_utf8_path_bytes() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+    let (_dir, repo) = repo();
+    let selected_path = OsString::from_vec(b"\xff.svg".to_vec());
+    let other_path = OsString::from_vec(b"\xfe.svg".to_vec());
+    // A fetched tree can contain paths that the local filesystem cannot create.
+    let create_commit = |side: &str| {
+        let mut entries = Vec::new();
+        for (path, label) in [(&selected_path, "Selected"), (&other_path, "Other")] {
+            let contents = format!("<svg>{label} {side}</svg>\n");
+            let mut hash = repo.command();
+            hash.args(["hash-object", "-w", "--stdin"]);
+            let blob = string(trim_line(
+                &execute(hash, &[], Some(contents.as_bytes())).unwrap().bytes,
+            ));
+            entries.extend_from_slice(format!("100644 blob {blob}\t").as_bytes());
+            entries.extend_from_slice(path.as_encoded_bytes());
+            entries.push(0);
+        }
+        let mut tree = repo.command();
+        tree.args(["mktree", "-z"]);
+        let tree = string(trim_line(
+            &execute(tree, &[], Some(&entries)).unwrap().bytes,
+        ));
+        repo.text(["commit-tree", &tree, "-m", side]).unwrap()
+    };
+    let base = create_commit("before");
+    let target = create_commit("after");
+    let comparison = repo.compare(&base, &target, false).unwrap();
+    assert_eq!(comparison.files.len(), 2);
+    // Display names are lossy; the opaque ID must still select the right bytes.
+    assert_eq!(comparison.files[0].path, comparison.files[1].path);
+    let selected = comparison
+        .files
+        .iter()
+        .find(|file| Repo::file_paths(&file.id).unwrap()[0] == selected_path)
+        .unwrap();
+    let patch = repo
+        .compare_file(
+            &base,
+            &comparison.target,
+            &selected.id,
+            DiffOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(patch.text.matches("diff --git ").count(), 1);
+    assert!(patch.text.contains("Selected before"));
+    assert!(patch.text.contains("Selected after"));
+    assert!(!patch.text.contains("Other"));
+    let images = serde_json::to_value(patch.images).unwrap();
+    assert_eq!(images.as_array().unwrap().len(), 1);
+    for side in ["before", "after"] {
+        let data = images[0][side]["dataUrl"].as_str().unwrap();
+        let encoded = data.split_once(',').unwrap().1;
+        let bytes =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).unwrap();
+        assert_eq!(string(&bytes), format!("<svg>Selected {side}</svg>\n"));
+    }
 }
 
 #[test]
@@ -2377,6 +2749,7 @@ fn resolves_a_conflicting_merge_through_the_index() {
         .contains("+main and draft"));
     repo.action(Action::DeleteBranch {
         name: "draft".into(),
+        tip: repo.text(["rev-parse", "refs/heads/draft"]).unwrap(),
     })
     .unwrap();
 }

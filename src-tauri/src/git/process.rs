@@ -98,8 +98,8 @@ pub fn check_operation() -> Result<()> {
 pub(super) fn command() -> Command {
     let mut command = Command::new("git");
     command
-        // Parsed output must stay UTF-8 and include root diffs and blank context
-        // prefixes regardless of the user's terminal presentation preferences.
+        // Parsed output must stay UTF-8, omit signature verification, and include
+        // root diffs and blank context prefixes regardless of terminal preferences.
         .args([
             "-c",
             "color.ui=false",
@@ -109,6 +109,8 @@ pub(super) fn command() -> Command {
             "i18n.logOutputEncoding=UTF-8",
             "-c",
             "log.showRoot=true",
+            "-c",
+            "log.showSignature=false",
         ])
         .env("LC_ALL", "C")
         .env("GIT_TERMINAL_PROMPT", "0")

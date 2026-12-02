@@ -1,7 +1,7 @@
 use super::{
     credential_helpers::CredentialHelper,
     extensions::ToolAction,
-    external_tools::EditorCommand,
+    external_tools::{EditorCommand, EditorTarget},
     images::ImagePreview,
     worktrees::{Worktree, WorktreeMode},
 };
@@ -47,6 +47,7 @@ pub(super) struct FileChange {
     pub(super) id: String,
     pub(super) path: String,
     pub(super) original_path: Option<String>,
+    pub(super) history_path: Option<String>,
     pub(super) index: char,
     pub(super) worktree: char,
     pub(super) conflict: bool,
@@ -76,9 +77,11 @@ pub(super) struct Commit {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Tag {
     pub(super) name: String,
     pub(super) tip: String,
+    pub(super) object_id: String,
 }
 
 #[derive(Serialize)]
@@ -290,10 +293,24 @@ pub struct Diff {
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
+pub enum DiffContext {
+    #[default]
+    #[serde(rename = "3")]
+    Three,
+    #[serde(rename = "10")]
+    Ten,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffOptions {
     pub(super) ignore_whitespace: bool,
     pub(super) page: u32,
+    #[serde(default)]
+    pub(super) context: DiffContext,
+    pub(super) parent: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -304,7 +321,7 @@ pub struct DiffOptions {
 )]
 pub enum Action {
     OpenEditor {
-        file: String,
+        target: EditorTarget,
         editor: EditorCommand,
     },
     MergeTool {
@@ -342,6 +359,8 @@ pub enum Action {
         index: usize,
         token: String,
         page: Option<u32>,
+        #[serde(default)]
+        context: DiffContext,
         lines: Option<Vec<usize>>,
     },
     Commit {
@@ -381,6 +400,7 @@ pub enum Action {
     },
     DeleteBranch {
         name: String,
+        tip: String,
     },
     CreateWorktree {
         parent: String,
@@ -446,6 +466,7 @@ pub enum Action {
     },
     DeleteTag {
         name: String,
+        object_id: String,
     },
     DeleteRemoteRef {
         remote: String,

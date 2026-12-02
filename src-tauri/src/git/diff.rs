@@ -1,23 +1,55 @@
 use super::{
+    bytes_to_os,
     images::{ImageSource, IMAGE_TOTAL_LIMIT},
-    model::{Comparison, ComparisonFile, Diff, DiffOptions, FileChange},
+    model::{Comparison, ComparisonFile, Diff, DiffContext, DiffOptions, FileChange},
     process::{execute, execute_with_limit, Output},
     refs::validate_oid,
     string, Repo, Result, OUTPUT_LIMIT,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::Deserialize;
 use std::{
     collections::{hash_map::DefaultHasher, HashSet},
     ffi::OsString,
     hash::{Hash, Hasher},
     process::Command,
 };
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DiffRequest {
+    File {
+        id: String,
+        staged: bool,
+        options: DiffOptions,
+    },
+    Changes {
+        staged: bool,
+        options: DiffOptions,
+    },
+    Commit {
+        id: String,
+        options: DiffOptions,
+    },
+    Comparison {
+        base: String,
+        target: String,
+        id: String,
+        options: DiffOptions,
+    },
+}
+
 impl DiffOptions {
     pub(super) fn limit(self) -> usize {
         OUTPUT_LIMIT << self.page.min(3)
     }
 
     pub(super) fn configure(self, git: &mut Command) {
+        git.arg(match self.context {
+            DiffContext::Three => "--unified=3",
+            DiffContext::Ten => "--unified=10",
+            DiffContext::All => "--unified=2147483647",
+        });
         if self.ignore_whitespace {
             git.arg("--ignore-all-space");
         }
@@ -28,7 +60,57 @@ impl DiffOptions {
     }
 }
 
+pub(super) fn file_pathspecs(paths: &[OsString]) -> Result<Vec<OsString>> {
+    paths
+        .iter()
+        .map(|path| {
+            let mut pattern = b":(top,glob)".to_vec();
+            let bytes = path.as_encoded_bytes();
+            let name_start = bytes
+                .iter()
+                .rposition(|&byte| byte == b'/')
+                .map_or(0, |i| i + 1);
+            for (index, &byte) in bytes.iter().enumerate() {
+                // Force wildcard matching even for ordinary names: a plain
+                // literal path also matches a replacement directory's children.
+                // Escaped glob metacharacters keep every filename byte literal.
+                if index == name_start || matches!(byte, b'*' | b'?' | b'[' | b']' | b'\\') {
+                    pattern.push(b'\\');
+                }
+                pattern.push(byte);
+            }
+            bytes_to_os(&pattern)
+        })
+        .collect()
+}
+
 impl Repo {
+    pub(super) fn diff_command(&self) -> Command {
+        let mut git = self.command();
+        // Explicit auto-refresh configuration can override optional-lock defaults.
+        // Previews must not write refreshed stat data back to the index.
+        git.args(["--no-optional-locks", "-c", "diff.autoRefreshIndex=false"]);
+        git
+    }
+
+    pub fn inspect_diff(&self, request: DiffRequest) -> Result<Diff> {
+        match request {
+            DiffRequest::File {
+                id,
+                staged,
+                options,
+            } => self.file_diff(&id, staged, options),
+            DiffRequest::Changes { staged, options } => self.working_diff(staged, options),
+            DiffRequest::Commit { id, options } => self.history_diff(&id, options),
+            DiffRequest::Comparison {
+                base,
+                target,
+                id,
+                options,
+            } => self.compare_file(&base, &target, &id, options),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn diff(&self, id: &str, staged: bool) -> Result<Diff> {
         self.file_diff(id, staged, DiffOptions::default())
@@ -54,9 +136,9 @@ impl Repo {
             return Ok(Diff::default());
         }
         let paths = Self::change_paths(file, paths, staged);
-        let mut git = self.command();
+        let mut git = self.diff_command();
         git.args([
-            "--literal-pathspecs",
+            "--no-literal-pathspecs",
             "diff",
             "--no-ext-diff",
             "--no-textconv",
@@ -66,17 +148,15 @@ impl Repo {
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--submodule=short",
-            "--unified=3",
         ]);
         options.configure(&mut git);
         if file.worktree == '?' {
             git.args(["--no-index", "--", "/dev/null"]).arg(&paths[0]);
         } else {
             if staged {
-                git.arg("--cached").arg("--").args(paths);
-            } else {
-                git.arg("--").args(paths);
+                git.arg("--cached");
             }
+            git.arg("--").args(file_pathspecs(paths)?);
         }
         let output = options.execute(git, if file.worktree == '?' { &[1] } else { &[] })?;
         let code = if staged { file.index } else { file.worktree };
@@ -88,7 +168,7 @@ impl Repo {
             && !self.is_lfs_path(&paths[0])?;
         let mut diff = make_diff(output, eligible);
         if file.worktree == '?' {
-            diff.images.extend(self.untracked_image(&paths[0], budget));
+            diff.images.extend(self.untracked_image(&paths[0], budget)?);
         } else {
             let source = if staged {
                 ImageSource::Index
@@ -106,7 +186,7 @@ impl Repo {
     }
 
     pub fn working_diff(&self, staged: bool, options: DiffOptions) -> Result<Diff> {
-        let mut git = self.command();
+        let mut git = self.diff_command();
         git.args([
             "diff",
             "--no-ext-diff",
@@ -117,7 +197,6 @@ impl Repo {
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--submodule=short",
-            "--unified=3",
         ]);
         if staged {
             git.args(["--cached", "--diff-filter=u"]);
@@ -177,26 +256,53 @@ impl Repo {
 
     pub fn history_diff(&self, id: &str, options: DiffOptions) -> Result<Diff> {
         validate_oid(id)?;
-        let mut git = self.command();
+        let parent = options
+            .parent
+            .map(|index| -> Result<String> {
+                if index == 0 {
+                    return Err("invalidDiffParent".into());
+                }
+                self.text(["rev-parse", "--verify", &format!("{id}^{index}")])
+                    .map_err(|error| {
+                        if error.key == "gitOutput" {
+                            "invalidDiffParent".into()
+                        } else {
+                            error
+                        }
+                    })
+            })
+            .transpose()?;
+        let mut git = self.diff_command();
+        if parent.is_some() {
+            git.arg("diff");
+        } else {
+            git.args([
+                "show",
+                "--format=",
+                "--first-parent",
+                "--diff-merges=first-parent",
+            ]);
+        }
         git.args([
-            "show",
-            "--format=",
-            "--first-parent",
-            "--diff-merges=first-parent",
             "--patch",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
             "--no-relative",
             "--ignore-submodules=none",
-            "--unified=3",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
         ]);
         options.configure(&mut git);
-        git.args([id, "--"]);
+        git.args(parent.as_deref()).args([id, "--"]);
         let output = options.execute(git, &[])?;
         let mut diff = make_diff(output, false);
         let mut budget = IMAGE_TOTAL_LIMIT;
-        diff.images = self.image_previews(ImageSource::Commit(id), &[], &mut budget)?;
+        let source = parent.as_deref().map_or(ImageSource::Commit(id), |parent| {
+            ImageSource::Comparison(parent, id)
+        });
+        diff.images = self.image_previews(source, &[], &mut budget)?;
         Ok(diff)
     }
 
@@ -206,17 +312,10 @@ impl Repo {
         staged: bool,
         index: usize,
         token: &str,
-        page: u32,
+        options: DiffOptions,
         selected: Option<&[usize]>,
     ) -> Result<()> {
-        let diff = self.file_diff(
-            id,
-            staged,
-            DiffOptions {
-                page,
-                ignore_whitespace: false,
-            },
-        )?;
+        let diff = self.file_diff(id, staged, options)?;
         if diff.hunk_token.as_deref() != Some(token) {
             return Err("staleDiff".into());
         }
@@ -274,7 +373,8 @@ impl Repo {
         if from_merge_base {
             base = self.text(["merge-base", &base, &target])?;
         }
-        let output = self.run([
+        let mut git = self.diff_command();
+        git.args([
             "diff",
             "--numstat",
             "-z",
@@ -285,7 +385,8 @@ impl Repo {
             &base,
             &target,
             "--",
-        ])?;
+        ]);
+        let output = execute(git, &[], None)?;
         if output.truncated {
             return Err("tooManyPaths".into());
         }
@@ -335,9 +436,9 @@ impl Repo {
         validate_oid(base)?;
         validate_oid(target)?;
         let paths = Self::file_paths(id)?;
-        let mut git = self.command();
+        let mut git = self.diff_command();
         git.args([
-            "--literal-pathspecs",
+            "--no-literal-pathspecs",
             "diff",
             "--find-renames",
             "--no-ext-diff",
@@ -345,12 +446,12 @@ impl Repo {
             "--no-color",
             "--no-relative",
             "--ignore-submodules=none",
+            "--submodule=short",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            "--unified=3",
         ]);
         options.configure(&mut git);
-        git.args([base, target, "--"]).args(&paths);
+        git.args([base, target, "--"]).args(file_pathspecs(&paths)?);
         let mut diff = make_diff(options.execute(git, &[])?, false);
         let mut budget = IMAGE_TOTAL_LIMIT;
         diff.images =
@@ -370,7 +471,8 @@ fn partial_hunk(
     let mut body = String::new();
     let mut old_count = 0;
     let mut new_count = 0;
-    let mut emitted = false;
+    let mut emitted = None;
+    let mut new_eof = false;
     for (index, line) in lines.iter().enumerate() {
         let prefix = match line.as_bytes().first() {
             Some(b'+') if reverse => b'-',
@@ -379,8 +481,9 @@ fn partial_hunk(
             None => return Err("missingHunk".into()),
         };
         if prefix == b'\\' {
-            if emitted {
+            if let Some(prefix) = emitted {
                 body.push_str(line);
+                new_eof |= prefix != b'-';
             }
             continue;
         }
@@ -392,8 +495,13 @@ fn partial_hunk(
             (b' ' | b'+' | b'-', _) => Some(prefix),
             _ => return Err("missingHunk".into()),
         };
-        emitted = output.is_some();
+        emitted = output;
         if let Some(output) = output {
+            // Git accepts an EOF marker before more output and concatenates
+            // those lines. Refuse that selection instead of changing its meaning.
+            if new_eof && output != b'-' {
+                return Err("partialHunkNoNewline".into());
+            }
             old_count += usize::from(output != b'+');
             new_count += usize::from(output != b'-');
             body.push(output as char);
@@ -474,6 +582,452 @@ mod tests {
     };
 
     #[test]
+    fn working_diff_reads_preserve_the_index_when_stat_data_is_outdated() {
+        for whole_change in [true, false] {
+            let (dir, repo) = repo();
+            commit_file(&repo, "notes.txt", "before\n", "Before");
+            let head = commit_file(&repo, "unchanged.svg", "<svg/>\n", "Other file");
+            repo.run(["config", "diff.autoRefreshIndex", "true"])
+                .unwrap();
+            std::fs::write(dir.path().join("notes.txt"), "unsaved edit\n").unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.path().join("unchanged.svg"))
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
+                ))
+                .unwrap();
+            let id = repo.status().unwrap().files.remove(0).id;
+            let index_path = repo.git_dir().unwrap().join("index");
+            let index = std::fs::read(&index_path).unwrap();
+            let diff = if whole_change {
+                repo.working_diff(false, DiffOptions::default())
+            } else {
+                repo.file_diff(&id, false, DiffOptions::default())
+            }
+            .unwrap();
+            assert!(diff.text.contains("-before\n+unsaved edit\n"));
+            assert!(!diff.text.contains("unchanged.svg"));
+            assert_eq!(diff.images.len(), 0);
+            assert_eq!(std::fs::read(&index_path).unwrap(), index);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                "unsaved edit\n"
+            );
+            assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+            assert_eq!(
+                repo.text(["config", "diff.autoRefreshIndex"]).unwrap(),
+                "true"
+            );
+            if whole_change {
+                std::fs::write(dir.path().join("notes.txt"), "before\n").unwrap();
+                let clean = repo.working_diff(false, DiffOptions::default()).unwrap();
+                assert!(clean.text.is_empty());
+                assert_eq!(clean.images.len(), 0);
+                assert_eq!(std::fs::read(&index_path).unwrap(), index);
+            }
+        }
+    }
+
+    #[test]
+    fn commit_patches_keep_path_prefixes_when_git_disables_them() {
+        let (dir, repo) = repo();
+        std::fs::create_dir(dir.path().join("b")).unwrap();
+        let root = commit_file(&repo, "b/notes.txt", "before\n", "Initial");
+        let tip = commit_file(&repo, "b/notes.txt", "after\n", "Update");
+        repo.run(["config", "diff.noprefix", "true"]).unwrap();
+        std::fs::write(dir.path().join("b/notes.txt"), "unsaved draft\n").unwrap();
+        let index_path = repo.git_dir().unwrap().join("index");
+        let index = std::fs::read(&index_path).unwrap();
+        let initial = repo.history_diff(&root, DiffOptions::default()).unwrap();
+        assert!(initial.text.contains("+++ b/b/notes.txt\n"));
+        for parent in [None, Some(1)] {
+            let diff = repo
+                .history_diff(
+                    &tip,
+                    DiffOptions {
+                        parent,
+                        ..DiffOptions::default()
+                    },
+                )
+                .unwrap();
+            assert!(diff.text.contains("--- a/b/notes.txt\n+++ b/b/notes.txt\n"));
+            assert!(diff.text.contains("-before\n+after\n"));
+            assert!(!diff.text.contains("unsaved draft"));
+        }
+        assert_eq!(std::fs::read(&index_path).unwrap(), index);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b/notes.txt")).unwrap(),
+            "unsaved draft\n"
+        );
+        assert_eq!(repo.text(["config", "diff.noprefix"]).unwrap(), "true");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_interrupts_a_diff_read_and_preserves_the_index_and_worktree() {
+        use std::{
+            os::unix::fs::PermissionsExt,
+            sync::Arc,
+            thread,
+            time::{Duration, Instant},
+        };
+        let (dir, repo) = repo();
+        let head = commit_file(&repo, "notes.txt", "before\n", "Before");
+        std::fs::write(dir.path().join("notes.txt"), "unsaved\n").unwrap();
+        let id = repo.status().unwrap().files.remove(0).id;
+        let git_dir = repo.git_dir().unwrap();
+        let index = std::fs::read(git_dir.join("index")).unwrap();
+        let monitor = git_dir.join("slow-fsmonitor");
+        std::fs::write(
+            &monitor,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/diff-started\"\nsleep 8\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+        repo.run(["config", "core.fsmonitor", monitor.to_str().unwrap()])
+            .unwrap();
+        let started = git_dir.join("diff-started");
+        let cancelled = Arc::new(crate::git::Cancellation::default());
+        let signal = cancelled.clone();
+        let before = Instant::now();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !started.exists() && before.elapsed() < Duration::from_secs(4) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                signal.cancel();
+            });
+            let result = crate::git::with_operation(
+                cancelled,
+                |_| {},
+                || {
+                    repo.inspect_diff(DiffRequest::File {
+                        id,
+                        staged: false,
+                        options: DiffOptions::default(),
+                    })
+                },
+            );
+            assert!(result.is_err_and(|error| error.key == "operationInterrupted"));
+        });
+        assert!(started.exists() && before.elapsed() < Duration::from_secs(5));
+        assert_eq!(std::fs::read(git_dir.join("index")).unwrap(), index);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+            "unsaved\n"
+        );
+        assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+    }
+
+    #[test]
+    fn parent_resolution_preserves_cancellation_errors() {
+        let (_dir, repo) = repo();
+        let cancelled = std::sync::Arc::new(crate::git::Cancellation::default());
+        cancelled.cancel();
+        let result = crate::git::with_operation(
+            cancelled,
+            |_| {},
+            || {
+                repo.history_diff(
+                    &"a".repeat(40),
+                    DiffOptions {
+                        parent: Some(2),
+                        ..Default::default()
+                    },
+                )
+            },
+        );
+        assert!(result.is_err_and(|error| error.key == "operationInterrupted"));
+    }
+
+    #[test]
+    fn partial_staging_rejects_joining_lines_at_an_unterminated_eof() {
+        for (prefix, ending) in [("keep\n", ""), ("keep\r\n", "\r\n")] {
+            for staged in [false, true] {
+                let (dir, repo) = repo();
+                let before = format!("{prefix}old");
+                let after = format!("{prefix}new{ending}");
+                commit_file(&repo, "notes.txt", &before, "Before");
+                let head = commit_file(&repo, "other.txt", "original\n", "Other");
+                std::fs::write(dir.path().join("other.txt"), "staged draft\n").unwrap();
+                repo.run(["add", "other.txt"]).unwrap();
+                std::fs::write(dir.path().join("notes.txt"), &after).unwrap();
+                if staged {
+                    repo.run(["add", "notes.txt"]).unwrap();
+                }
+                let id = repo
+                    .status()
+                    .unwrap()
+                    .files
+                    .into_iter()
+                    .find(|file| file.path == "notes.txt")
+                    .unwrap()
+                    .id;
+                let diff = repo.file_diff(&id, staged, DiffOptions::default()).unwrap();
+                let lines: Vec<_> = diff
+                    .text
+                    .lines()
+                    .skip_while(|line| !line.starts_with("@@ "))
+                    .skip(1)
+                    .collect();
+                let selected = lines
+                    .iter()
+                    .position(|line| *line == if staged { "-old" } else { "+new" })
+                    .unwrap();
+                let index_path = repo.git_dir().unwrap().join("index");
+                let index = std::fs::read(&index_path).unwrap();
+                assert!(repo
+                    .action(Action::Hunk {
+                        id: id.clone(),
+                        staged,
+                        index: 0,
+                        token: diff.hunk_token.clone().unwrap(),
+                        page: None,
+                        context: DiffContext::Three,
+                        lines: Some(vec![selected]),
+                    })
+                    .is_err_and(|error| error.key == "partialHunkNoNewline"));
+                assert_eq!(std::fs::read(&index_path).unwrap(), index);
+
+                // Selecting the replacement together remains valid in either direction.
+                let selected = lines
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, line)| {
+                        (line.starts_with('+') || line.starts_with('-')).then_some(index)
+                    })
+                    .collect();
+                repo.action(Action::Hunk {
+                    id,
+                    staged,
+                    index: 0,
+                    token: diff.hunk_token.unwrap(),
+                    page: None,
+                    context: DiffContext::Three,
+                    lines: Some(selected),
+                })
+                .unwrap();
+                assert_eq!(
+                    repo.run(["show", ":notes.txt"]).unwrap().bytes,
+                    if staged {
+                        before.as_bytes()
+                    } else {
+                        after.as_bytes()
+                    }
+                );
+                assert_eq!(
+                    repo.run(["show", ":other.txt"]).unwrap().bytes,
+                    b"staged draft\n"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                    after
+                );
+                assert_eq!(
+                    std::fs::read_to_string(dir.path().join("other.txt")).unwrap(),
+                    "staged draft\n"
+                );
+                assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+            }
+        }
+    }
+
+    #[test]
+    fn selected_line_edits_preserve_unchanged_unterminated_eof() {
+        let (dir, repo) = repo();
+        let before = "first\nold\nlast";
+        let after = "first\nnew\nlast";
+        let head = commit_file(&repo, "notes.txt", before, "Before");
+        std::fs::write(dir.path().join("notes.txt"), after).unwrap();
+        let id = repo.status().unwrap().files.remove(0).id;
+        for staged in [false, true] {
+            let diff = repo.file_diff(&id, staged, DiffOptions::default()).unwrap();
+            assert!(diff.text.ends_with(" last\n\\ No newline at end of file\n"));
+            let selected = diff
+                .text
+                .lines()
+                .skip_while(|line| !line.starts_with("@@ "))
+                .skip(1)
+                .enumerate()
+                .filter_map(|(index, line)| matches!(line, "-old" | "+new").then_some(index))
+                .collect();
+            repo.action(Action::Hunk {
+                id: id.clone(),
+                staged,
+                index: 0,
+                token: diff.hunk_token.unwrap(),
+                page: None,
+                context: DiffContext::Three,
+                lines: Some(selected),
+            })
+            .unwrap();
+            assert_eq!(
+                repo.run(["show", ":notes.txt"]).unwrap().bytes,
+                if staged {
+                    before.as_bytes()
+                } else {
+                    after.as_bytes()
+                }
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                after
+            );
+            assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+        }
+    }
+
+    #[test]
+    fn expanded_context_keeps_selected_line_staging_safe() {
+        for context in [DiffContext::Ten, DiffContext::All] {
+            let (dir, repo) = repo();
+            let original: String = (0..80).map(|i| format!("Line {i}\n")).collect();
+            commit_file(&repo, "notes.txt", &original, "Before");
+            let modified = original
+                .replace("Line 20\n", "First\n")
+                .replace("Line 60\n", "Second\n");
+            std::fs::write(dir.path().join("notes.txt"), &modified).unwrap();
+            let id = repo.status().unwrap().files.remove(0).id;
+            let options = DiffOptions {
+                context,
+                ..Default::default()
+            };
+            let diff = repo.file_diff(&id, false, options).unwrap();
+            assert!(diff.text.contains(" Line 10\n"));
+            if matches!(context, DiffContext::All) {
+                assert!(diff.text.contains(" Line 79\n"));
+            }
+            assert!(!repo.diff(&id, false).unwrap().text.contains(" Line 10\n"));
+            let token = diff.hunk_token.unwrap();
+            let lines = diff
+                .text
+                .lines()
+                .skip_while(|line| !line.starts_with("@@ "))
+                .skip(1)
+                .take_while(|line| !line.starts_with("@@ "))
+                .enumerate()
+                .filter(|(_, line)| *line == "-Line 20" || *line == "+First")
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            assert_eq!(lines.len(), 2);
+            assert!(repo
+                .action(Action::Hunk {
+                    id: id.clone(),
+                    staged: false,
+                    index: 0,
+                    token: token.clone(),
+                    page: None,
+                    context: DiffContext::Three,
+                    lines: Some(lines.clone())
+                })
+                .is_err_and(|error| error.key == "staleDiff"));
+            repo.action(Action::Hunk {
+                id: id.clone(),
+                staged: false,
+                index: 0,
+                token: token.clone(),
+                page: None,
+                context,
+                lines: Some(lines),
+            })
+            .unwrap();
+            let staged = repo.text(["show", ":notes.txt"]).unwrap();
+            assert!(staged.contains("First\n"));
+            assert!(staged.contains("Line 60\n"));
+            assert!(!staged.contains("Second\n"));
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                modified
+            );
+            assert!(repo
+                .action(Action::Hunk {
+                    id,
+                    staged: false,
+                    index: 0,
+                    token,
+                    page: None,
+                    context,
+                    lines: None
+                })
+                .is_err_and(|error| error.key == "staleDiff"));
+        }
+    }
+
+    #[test]
+    fn merge_parent_selection_changes_text_and_images_without_mutation() {
+        let (_dir, repo) = repo();
+        let base = commit_file(&repo, "base.txt", "base\n", "Base");
+        let branch = repo.text(["symbolic-ref", "--short", "HEAD"]).unwrap();
+        repo.run(["checkout", "-b", "topic"]).unwrap();
+        commit_file(&repo, "topic.svg", "<svg>topic</svg>\n", "Topic");
+        repo.run(["checkout", &branch]).unwrap();
+        commit_file(&repo, "main.svg", "<svg>main</svg>\n", "Main");
+        repo.run(["merge", "--no-ff", "-m", "Merge", "topic"])
+            .unwrap();
+        let merge = repo.text(["rev-parse", "HEAD"]).unwrap();
+        let first = repo.history_diff(&merge, DiffOptions::default()).unwrap();
+        let explicit = repo
+            .history_diff(
+                &merge,
+                DiffOptions {
+                    parent: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let second = repo
+            .history_diff(
+                &merge,
+                DiffOptions {
+                    parent: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(first.text, explicit.text);
+        assert!(first.text.contains("+<svg>topic</svg>"));
+        assert!(!first.text.contains("+<svg>main</svg>"));
+        assert!(second.text.contains("+<svg>main</svg>"));
+        assert!(!second.text.contains("+<svg>topic</svg>"));
+        assert_eq!(first.images.len(), 1);
+        assert_eq!(second.images.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&first.images[0]).unwrap()["path"],
+            "topic.svg"
+        );
+        assert_eq!(
+            serde_json::to_value(&second.images[0]).unwrap()["path"],
+            "main.svg"
+        );
+        for parent in [0, 3, usize::MAX] {
+            assert!(repo
+                .history_diff(
+                    &merge,
+                    DiffOptions {
+                        parent: Some(parent),
+                        ..Default::default()
+                    }
+                )
+                .is_err_and(|error| error.key == "invalidDiffParent"));
+        }
+        assert!(repo
+            .history_diff(
+                &base,
+                DiffOptions {
+                    context: DiffContext::All,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .text
+            .contains("+base"));
+        assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), merge);
+        assert!(repo.status().unwrap().files.is_empty());
+    }
+
+    #[test]
     fn preserves_blank_context_and_partial_staging_under_user_diff_settings() {
         let (dir, repo) = repo();
         let base = commit_file(&repo, "notes.txt", "one\n\nold\n\nend\n", "Before");
@@ -486,6 +1040,7 @@ mod tests {
             assert!(diff.text.contains("\n \n"));
             assert!(!diff.text.contains("\n\n"));
             repo.action(Action::Hunk {
+                context: Default::default(),
                 id: id.clone(),
                 staged,
                 index: 0,

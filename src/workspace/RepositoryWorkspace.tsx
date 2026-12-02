@@ -1,10 +1,20 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { version as appVersion } from "../../package.json";
 import BranchSidebar from "../BranchSidebar";
-import ConflictView from "../ConflictView";
+import ConflictView, { type ConflictDrafts } from "../ConflictView";
 import DiffView from "../DiffView";
 import ExternalTools from "../dialogs/ExternalTools";
 import { readEditor } from "../lib/external-tools";
+import type { FileListOptions } from "../lib/file-list";
 import Notice from "../Notice";
 import PaneDivider, { type PaneAxis } from "../PaneDivider";
 import PopupMenu from "../PopupMenu";
@@ -43,6 +53,7 @@ import {
   historyPageSize,
   mac,
   native,
+  repositoryName,
   shortcut,
   staged,
   unstaged,
@@ -68,6 +79,9 @@ import { useRepositoryDiff } from "./useRepositoryDiff";
 import { useRepositoryState } from "./useRepositoryState";
 import { useWorkspaceDialogs } from "./useWorkspaceDialogs";
 
+const RepositoryReview = lazy(() => import("../RepositoryReview"));
+const ActivityView = lazy(() => import("./ActivityView"));
+const ConflictDraftsView = lazy(() => import("./ConflictDraftsView"));
 const ComparisonView = lazy(() => import("../ComparisonView"));
 const FileHistoryView = lazy(() => import("../FileHistoryView"));
 const FindCommits = lazy(() => import("../FindCommits"));
@@ -80,6 +94,10 @@ const nav = [
   { id: "find", icon: Search },
   { id: "compare", icon: GitMerge },
   { id: "fileHistory", icon: FileCode2 },
+  { id: "syncPreview", icon: Cloud },
+  { id: "reflog", icon: History },
+  { id: "activity", icon: History },
+  { id: "conflictDrafts", icon: FileCode2 },
   { id: "branches", icon: GitBranch },
   { id: "worktrees", icon: FolderGit2 },
   { id: "stashes", icon: Archive },
@@ -115,6 +133,9 @@ export default function RepositoryWorkspace({
   locale,
   setLocale,
   onAbout,
+  onUnsavedChange,
+  onOperationChange,
+  onChangeCount,
 }: {
   tab: RepositoryTab;
   active: boolean;
@@ -134,30 +155,63 @@ export default function RepositoryWorkspace({
   locale: Locale;
   setLocale: (locale: Locale) => void;
   onAbout: () => void;
+  onUnsavedChange?: (path: string, dirty: boolean) => void;
+  onOperationChange?: (path: string, running: boolean) => void;
+  onChangeCount?: (tab: RepositoryTab, count: number | null) => void;
 }) {
   const { t, dateTime } = useTranslation();
   const changesId = useId();
   const sidebarId = useId();
   const historyId = useId();
   const diffId = useId();
+  const [conflictDrafts] = useState<ConflictDrafts>(() => new Map());
+  const [draftCount, setDraftCount] = useState(0);
+  const [incoming, setIncoming] = useState(false);
   const [historyDiffVisible, setHistoryDiffVisible] = useState(false);
   const [toolsVisible, setToolsVisible] = useState(false);
   const [historyFile, setHistoryFile] = useState<string | undefined>();
   const [notice, setNotice] = useState<WorkspaceNotice | null>(null);
   const activity = useGitActivity(restoring, setNotice);
   const { busy, inFlight } = activity;
+  const operationRunning = activity.transfer !== null;
+  useLayoutEffect(() => {
+    onOperationChange?.(tab.snapshot.path, operationRunning);
+  }, [onOperationChange, tab.snapshot.path, operationRunning]);
+  useLayoutEffect(
+    () => () => onOperationChange?.(tab.snapshot.path, false),
+    [onOperationChange, tab.snapshot.path],
+  );
   const [query, setQuery] = useState("");
   const [searchVisible, setSearchVisible] = useState(false);
   const [findRequest, setFindRequest] = useState(0);
   const [findQuery, setFindQuery] = useState("");
   const [foundCommit, setFoundCommit] = useState<SearchCommit | null>(null);
   const [fileQuery, setFileQuery] = useState("");
+  const [fileListOptions, setFileListOptions] = useState<FileListOptions>(() => ({
+    tree: false,
+    filter: "all",
+    collapsed: { staged: new Set(), unstaged: new Set() },
+  }));
   const [groups, setGroups] = useState({ unstaged: true, staged: true });
   const [menu, setMenu] = useState<WorkspaceMenu>(null);
   const dialogs = useWorkspaceDialogs(() => setMenu(null));
   const { modal, showModal, ask } = dialogs;
   const draft = useCommitDraft(tab.snapshot.settings.signCommits);
   const { sign } = draft;
+  const reportConflictDrafts = () => {
+    setDraftCount(conflictDrafts.size);
+    onUnsavedChange?.(
+      tab.snapshot.path,
+      !!(conflictDrafts.size || draft.summary || draft.description),
+    );
+  };
+  useLayoutEffect(() => {
+    onUnsavedChange?.(tab.snapshot.path, !!(draftCount || draft.summary || draft.description));
+  }, [onUnsavedChange, tab.snapshot.path, draftCount, draft.summary, draft.description]);
+  useLayoutEffect(
+    () => () => onUnsavedChange?.(tab.snapshot.path, false),
+    [onUnsavedChange, tab.snapshot.path],
+  );
   const [scrollRequest, setScrollRequest] = useState(0);
   const searchInput = useRef<HTMLInputElement>(null);
   const fileSearchInput = useRef<HTMLInputElement>(null);
@@ -168,6 +222,7 @@ export default function RepositoryWorkspace({
     pauseRefresh: modal === "deleteRemoteRef",
     activity,
     setNotice,
+    onChangeCount,
   });
   const {
     repo,
@@ -198,6 +253,10 @@ export default function RepositoryWorkspace({
     forgetWorktree,
     closeMenu: () => setMenu(null),
     onConflict: () => navigate("changes"),
+    onConflictResolved: (id) => {
+      conflictDrafts.delete(id);
+      reportConflictDrafts();
+    },
     setNotice,
   });
 
@@ -215,14 +274,22 @@ export default function RepositoryWorkspace({
     setDiffPage,
     currentDiff,
     previewDiff,
+    retryDiff,
     file,
     conflictFile,
     ignoreWhitespace,
     setIgnoreWhitespace,
-  } = useRepositoryDiff(repository, active, diffVisible, foundCommit);
+    context,
+    setContext,
+    parent,
+    setParent,
+  } = useRepositoryDiff(repository, active && !busy, diffVisible, foundCommit);
   const branch = repo.status.branch;
-  const onIndex = repo.status.files.filter(staged);
-  const inWorktree = repo.status.files.filter(unstaged);
+  const stagedCount = useMemo(() => repo.status.files.filter(staged).length, [repo.status.files]);
+  const unstagedCount = useMemo(
+    () => repo.status.files.filter(unstaged).length,
+    [repo.status.files],
+  );
   const commit =
     view === "find"
       ? foundCommit
@@ -233,6 +300,7 @@ export default function RepositoryWorkspace({
   const remoteBranches = repo.branches.filter((item) => item.remote);
   const { canCommit, changeAmend, performCommit, commitCommand } = useCommitActions({
     repo,
+    active,
     activity,
     dialogs,
     draft,
@@ -364,13 +432,18 @@ export default function RepositoryWorkspace({
     view !== "fileHistory";
   const operation = repo.operation ? t(operationLabel[repo.operation]) : null;
   const changesSelection = selection?.kind === "changes" ? selection : null;
-  const changesCount = changesSelection?.id === "staged" ? onIndex.length : inWorktree.length;
+  const changesCount = changesSelection?.id === "staged" ? stagedCount : unstagedCount;
   const displayName = changesSelection
     ? t(changesSelection.id === "staged" ? "stagedChanges" : "currentChanges")
     : file
       ? basename(file.path)
-      : commit?.subject ||
-        (view === "find" ? t("findCommits") : view === "history" ? t("commitGraph") : t("changes"));
+      : commit
+        ? commit.subject || t("noSubject")
+        : view === "find"
+          ? t("findCommits")
+          : view === "history"
+            ? t("commitGraph")
+            : t("changes");
   const displaySubtitle = file
     ? file.originalPath
       ? `${file.originalPath} → ${file.path}`
@@ -388,6 +461,7 @@ export default function RepositoryWorkspace({
   const changesInspector = (
     <ChangesInspector
       id={changesId}
+      active={active}
       files={repo.status.files}
       selection={workspaceSelection}
       onSelect={setSelection}
@@ -397,6 +471,8 @@ export default function RepositoryWorkspace({
       action={action}
       onRefresh={() => void refresh()}
       query={fileQuery}
+      options={fileListOptions}
+      setOptions={setFileListOptions}
       onQuery={setFileQuery}
       searchVisible={searchVisible}
       onSearchVisibleChange={setSearchVisible}
@@ -444,14 +520,17 @@ export default function RepositoryWorkspace({
   const review = conflictFile ? (
     <ConflictView
       key={conflictFile.id}
+      active={active}
       path={repo.path}
+      drafts={conflictDrafts}
+      onDraftChange={reportConflictDrafts}
       file={conflictFile}
       busy={busy}
       action={action}
       onEditor={() =>
         void action({
           kind: "openEditor",
-          file: conflictFile.path,
+          target: { kind: "change", id: conflictFile.id },
           editor: readEditor(),
         })
       }
@@ -460,6 +539,7 @@ export default function RepositoryWorkspace({
   ) : (
     <DiffView
       id={diffId}
+      active={active}
       fileTools={
         file && (
           <PopupMenu
@@ -474,7 +554,7 @@ export default function RepositoryWorkspace({
                 setMenu(null);
                 void action({
                   kind: "openEditor",
-                  file: file.path,
+                  target: { kind: "change", id: file.id },
                   editor: readEditor(),
                 });
               }}
@@ -482,9 +562,12 @@ export default function RepositoryWorkspace({
               {t("openInEditor")}
             </button>
             <button
+              disabled={file.historyPath === null}
+              title={file.historyPath === null ? t("fileHistoryPathUnsupported") : undefined}
               onClick={() => {
+                if (file.historyPath === null) return;
                 setMenu(null);
-                setHistoryFile(file.originalPath ?? file.path);
+                setHistoryFile(file.historyPath);
                 navigate("fileHistory");
               }}
             >
@@ -506,6 +589,7 @@ export default function RepositoryWorkspace({
       diff={previewDiff}
       pending={!!selection && !currentDiff}
       error={currentDiff?.error ?? null}
+      onRetry={active && !busy ? retryDiff : undefined}
       split={split}
       setSplit={setLayout}
       selection={selection}
@@ -514,6 +598,11 @@ export default function RepositoryWorkspace({
       page={page}
       loadMore={() => setDiffPage({ selection: selectionKey, page: page + 1 })}
       ignoreWhitespace={ignoreWhitespace}
+      context={context}
+      setContext={setContext}
+      parents={commit?.parents}
+      parent={parent}
+      setParent={setParent}
       setIgnoreWhitespace={setIgnoreWhitespace}
     />
   );
@@ -576,7 +665,7 @@ export default function RepositoryWorkspace({
                       onClick={() => openRepo("open", path)}
                     >
                       <FolderGit2 size={15} />
-                      <span className="truncate">{basename(path.replaceAll("\\", "/"))}</span>
+                      <span className="truncate">{repositoryName(path)}</span>
                     </button>
                   ))}
                 </>
@@ -592,6 +681,10 @@ export default function RepositoryWorkspace({
               openFind={openFind}
               findFiles={findFiles}
               action={action}
+              onPreview={(value) => {
+                setIncoming(value);
+                navigate("syncPreview");
+              }}
               submitPush={submitPush}
               submitForcePush={submitForcePush}
               dialogs={dialogs}
@@ -694,9 +787,7 @@ export default function RepositoryWorkspace({
                       >
                         <FolderGit2 size={16} />
                         <span>
-                          <strong className="truncate">
-                            {basename(path.replaceAll("\\", "/"))}
-                          </strong>
+                          <strong className="truncate">{repositoryName(path)}</strong>
                           <span className="truncate muted">{path}</span>
                         </span>
                       </button>
@@ -793,7 +884,7 @@ export default function RepositoryWorkspace({
                     <Icon size={17} />
                     <span>{t(id)}</span>
                     {id === "changes" && (
-                      <span className="nav-count">{inWorktree.length + onIndex.length}</span>
+                      <span className="nav-count">{unstagedCount + stagedCount}</span>
                     )}
                   </button>
                 ))}
@@ -809,6 +900,7 @@ export default function RepositoryWorkspace({
                   >
                     <Icon size={17} />
                     <span>{t(id)}</span>
+                    {id === "conflictDrafts" && <span className="nav-count">{draftCount}</span>}
                   </button>
                 ))}
               </RepositoryNavigation>
@@ -860,9 +952,11 @@ export default function RepositoryWorkspace({
             <Suspense fallback={loadingView}>
               <ComparisonView
                 repo={repo}
+                active={active && !busy}
                 split={split}
                 setSplit={setLayout}
                 revision={diffRevision}
+                searchInput={searchInput}
               />
             </Suspense>
           )}
@@ -870,11 +964,13 @@ export default function RepositoryWorkspace({
             <Suspense fallback={loadingView}>
               <FileHistoryView
                 path={repo.path}
+                active={active && !busy}
                 head={repo.status.head}
                 initialFile={historyFile}
                 busy={busy}
                 split={split}
                 setSplit={setLayout}
+                searchInput={searchInput}
                 action={action}
                 onTools={() => setToolsVisible(true)}
                 onCommit={(line) => {
@@ -889,6 +985,7 @@ export default function RepositoryWorkspace({
               {view === "find" ? (
                 <Suspense fallback={loadingView}>
                   <FindCommits
+                    active={active && !busy}
                     id={historyId}
                     repo={repo}
                     request={findRequest}
@@ -896,12 +993,14 @@ export default function RepositoryWorkspace({
                     selected={foundCommit}
                     initialQuery={findQuery}
                     onSelect={setFoundCommit}
+                    onCopyCommit={commitCommand}
                   />
                 </Suspense>
               ) : view === "history" ? (
                 <Suspense fallback={loadingView}>
                   <HistoryGraph
                     id={historyId}
+                    active={active}
                     repo={graphRepo}
                     filtered={graphRepo.branches.length !== repo.branches.length}
                     query={query}
@@ -965,22 +1064,57 @@ export default function RepositoryWorkspace({
             </>
           )}
 
-          {detailsView && (
+          {(view === "syncPreview" || view === "reflog") && (
             <Suspense fallback={loadingView}>
-              <RepositoryDetails
-                view={view}
+              <RepositoryReview
+                key={view}
                 repo={repo}
-                active={active}
-                busy={busy}
+                kind={view === "reflog" ? "reflog" : "sync"}
+                incoming={incoming}
+                onDirection={setIncoming}
                 revision={diffRevision}
-                dialogs={dialogs}
-                references={references}
-                action={action}
-                onOpen={(path) => void openRepo("open", path)}
-                onJump={jumpToCommit}
+                active={active && !busy}
+                split={split}
+                setSplit={setLayout}
+                searchInput={searchInput}
               />
             </Suspense>
           )}
+          {view === "activity" && (
+            <Suspense fallback={loadingView}>
+              <ActivityView activity={activity} active={active} searchInput={searchInput} />
+            </Suspense>
+          )}
+          {view === "conflictDrafts" && (
+            <Suspense fallback={loadingView}>
+              <ConflictDraftsView
+                drafts={conflictDrafts}
+                onChange={reportConflictDrafts}
+                active={active}
+                searchInput={searchInput}
+              />
+            </Suspense>
+          )}
+          {detailsView &&
+            view !== "syncPreview" &&
+            view !== "reflog" &&
+            view !== "activity" &&
+            view !== "conflictDrafts" && (
+              <Suspense fallback={loadingView}>
+                <RepositoryDetails
+                  view={view}
+                  repo={repo}
+                  active={active}
+                  busy={busy}
+                  revision={diffRevision}
+                  dialogs={dialogs}
+                  references={references}
+                  action={action}
+                  onOpen={(path) => void openRepo("open", path)}
+                  onJump={jumpToCommit}
+                />
+              </Suspense>
+            )}
         </div>
       )}
 

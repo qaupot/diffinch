@@ -26,7 +26,8 @@
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run test:unit && npm run test:version && npm run test:notices",
+    "test": "npm run test:unit && npm run test:syntax && npm run test:version && npm run test:notices",
+    "test:syntax": "node --test scripts/syntax-worker.test.mjs",
     "test:unit": "vitest run",
     "test:watch": "vitest",
     "test:contracts": "node scripts/check-contracts.mjs",
@@ -36,7 +37,8 @@
     "@tauri-apps/api": "2.12.4",
     "@tauri-apps/plugin-store": "2.5.1",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "refractor": "5.0.0"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

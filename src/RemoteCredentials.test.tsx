@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import RemoteCredentials from "./RemoteCredentials";
+import { LocaleContext } from "./i18n";
 import { git, type CredentialTarget } from "./lib/git";
 import { deferred } from "./test/fixtures";
 
@@ -183,6 +184,122 @@ it("configures a helper without credentials and unlocks saving after refreshing 
   expect(git.updateCredentials).not.toHaveBeenCalled();
   expect(onComplete).not.toHaveBeenCalled();
 });
+
+it.each(["retained", "replaced", "removed"] as const)(
+  "keeps helper-save feedback and the username scoped to a %s destination",
+  async (change) => {
+    const refreshed = deferred<CredentialTarget[]>();
+    const next = {
+      ...target,
+      destination: change === "replaced" ? "new-destination" : target.destination,
+      url: change === "replaced" ? "https://new.example.invalid/repo.git" : target.url,
+      helper: { ...target.helper!, current: "manager" as const, token: "new-helper-token" },
+    };
+    const onComplete = vi.fn();
+    vi.mocked(git.credentialTargets)
+      .mockResolvedValueOnce([target])
+      .mockReturnValueOnce(refreshed.promise);
+    render(
+      <RemoteCredentials
+        path="/repository"
+        remotes={[remotes[0]]}
+        onClose={vi.fn()}
+        onComplete={onComplete}
+      />,
+    );
+    fireEvent.change(await screen.findByLabelText("Username"), {
+      target: { value: "original-user" },
+    });
+    fireEvent.change(screen.getByLabelText("Personal access token or password"), {
+      target: { value: "original-token" },
+    });
+    fireEvent.change(screen.getByLabelText("Credential helper"), {
+      target: { value: "manager" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply helper" }));
+    await waitFor(() => expect(git.credentialTargets).toHaveBeenCalledTimes(2));
+    expect(screen.queryByLabelText("Username")).toBeNull();
+    expect(git.action).toHaveBeenCalledExactlyOnceWith("/repository", {
+      kind: "configureCredentialHelper",
+      remote: "origin",
+      destination: target.destination,
+      helper: "manager",
+      token: "helper-token",
+    });
+    await act(async () =>
+      refreshed.resolve(
+        change === "removed"
+          ? []
+          : change === "retained"
+            ? [{ ...target, destination: "other-destination" }, next]
+            : [next],
+      ),
+    );
+    if (change === "removed") {
+      expect(screen.queryByLabelText("Username")).toBeNull();
+      expect(screen.queryByText(/Credential helper settings saved/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Reload list" }));
+      expect(((await screen.findByLabelText("Username")) as HTMLInputElement).value).toBe("");
+    } else {
+      const username = screen.getByLabelText<HTMLInputElement>("Username");
+      expect(username.value).toBe(change === "retained" ? "original-user" : "");
+      if (change === "retained") {
+        expect(screen.getByLabelText<HTMLSelectElement>("Destination").value).toBe(
+          target.destination,
+        );
+      }
+      expect(screen.queryByText(/Credential helper settings saved/) !== null).toBe(
+        change === "retained",
+      );
+      const password = screen.getByLabelText<HTMLInputElement>("Personal access token or password");
+      expect(password.value).toBe("");
+      fireEvent.change(password, { target: { value: "new-token" } });
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save credentials" });
+      expect(save.disabled).toBe(change === "replaced");
+      if (change === "replaced") fireEvent.change(username, { target: { value: "new-user" } });
+      fireEvent.click(save);
+      await waitFor(() => expect(onComplete).toHaveBeenCalledWith("credentialsSaved"));
+      expect(git.updateCredentials).toHaveBeenCalledExactlyOnceWith("/repository", {
+        remote: "origin",
+        destination: next.destination,
+        username: change === "retained" ? "original-user" : "new-user",
+        password: "new-token",
+      });
+    }
+    expect(git.credentialAccount).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ["en", "Reload list", "Username"],
+  ["ko", "목록 새로 고침", "사용자 이름"],
+  ["ja", "一覧を再読み込み", "ユーザー名"],
+] as const)(
+  "retries failed destination loading with a usable label in %s",
+  async (locale, label, username) => {
+    vi.mocked(git.credentialTargets).mockRejectedValueOnce({ key: "credentialsFailed" });
+    render(
+      <LocaleContext.Provider value={locale}>
+        <RemoteCredentials
+          path="/repository"
+          remotes={[remotes[0]]}
+          onClose={vi.fn()}
+          onComplete={vi.fn()}
+        />
+      </LocaleContext.Provider>,
+    );
+    await screen.findByRole("alert");
+    expect(screen.getByRole("dialog").textContent).not.toContain("{shortcut}");
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(((await screen.findByLabelText(username)) as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(git.credentialTargets).toHaveBeenCalledTimes(2);
+    expect(git.credentialTargets).toHaveBeenLastCalledWith("/repository", "origin");
+    expect(git.credentialAccount).not.toHaveBeenCalled();
+    expect(git.updateCredentials).not.toHaveBeenCalled();
+    expect(git.action).not.toHaveBeenCalled();
+  },
+);
 
 it("clears secrets and blocks credential writes until a pending helper change is applied", async () => {
   vi.mocked(git.action).mockRejectedValue({ key: "credentialHelperFailed" });

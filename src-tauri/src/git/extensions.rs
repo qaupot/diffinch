@@ -178,8 +178,10 @@ impl Repo {
             let header = string(&record[..tab]);
             let fields: Vec<_> = header.split(' ').collect();
             if fields.len() == 3 && fields[0] == "160000" {
+                // Match .gitmodules paths by their bytes; lossy decoding can
+                // merge an invalid UTF-8 name with a real replacement character.
                 links.insert(
-                    string(&record[tab + 1..]),
+                    &record[tab + 1..],
                     (fields[1].to_string(), fields[2] != "0"),
                 );
             }
@@ -196,7 +198,7 @@ impl Repo {
                 .strip_prefix("submodule.")
                 .and_then(|key| key.strip_suffix(".path"))
                 .ok_or("invalidGitPath")?;
-            let Some((expected, conflict)) = links.get(path) else {
+            let Some((expected, conflict)) = links.get(path.as_bytes()) else {
                 continue;
             };
             let child = self.extension_path(path).ok().and_then(|full| {
@@ -556,6 +558,84 @@ mod tests {
         repo.text(["rev-parse", "HEAD"]).unwrap()
     }
 
+    #[cfg(unix)]
+    fn check_submodule_path_bytes(matching_stage: Option<u8>) {
+        let (_dir, repo) = repo();
+        let other = commit(&repo, "notes.txt", "first\n");
+        let expected = commit(&repo, "notes.txt", "second\n");
+        let path = "module\u{fffd}";
+        repo.run([
+            "config",
+            "--file",
+            ".gitmodules",
+            "submodule.valid.path",
+            path,
+        ])
+        .unwrap();
+        repo.run([
+            "config",
+            "--file",
+            ".gitmodules",
+            "submodule.valid.url",
+            "https://example.invalid/library",
+        ])
+        .unwrap();
+        let mut entries = Vec::new();
+        if let Some(stage) = matching_stage {
+            entries.extend_from_slice(format!("160000 {expected} {stage}\t{path}\0").as_bytes());
+        }
+        entries.extend_from_slice(format!("160000 {other}\t").as_bytes());
+        entries.extend_from_slice(b"module\xff\0");
+        let mut update = repo.command();
+        update.args(["update-index", "-z", "--index-info"]);
+        execute(update, &[], Some(&entries)).unwrap();
+        fs::write(repo.0.join("notes.txt"), "unsaved\n").unwrap();
+        let index_path = repo.git_dir().unwrap().join("index");
+        let index = fs::read(&index_path).unwrap();
+        let modules_file = fs::read(repo.0.join(".gitmodules")).unwrap();
+        let ToolState::Submodules { items } = repo.repository_tools(ToolKind::Submodules).unwrap()
+        else {
+            panic!("expected submodules");
+        };
+        if let Some(stage) = matching_stage {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].path, path);
+            assert_eq!(items[0].expected, expected);
+            assert_eq!(items[0].head, None);
+            assert_eq!(items[0].conflict, stage != 0);
+        } else {
+            assert!(
+                items.is_empty(),
+                "a lossy path match must not invent a submodule"
+            );
+        }
+        assert_eq!(fs::read(&index_path).unwrap(), index);
+        assert_eq!(fs::read(repo.0.join(".gitmodules")).unwrap(), modules_file);
+        assert_eq!(
+            fs::read_to_string(repo.0.join("notes.txt")).unwrap(),
+            "unsaved\n"
+        );
+        assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodule_paths_do_not_match_lossy_non_utf8_aliases() {
+        check_submodule_path_bytes(None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodule_paths_keep_the_exact_gitlink_when_display_names_collide() {
+        check_submodule_path_bytes(Some(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodule_paths_do_not_hide_conflicts_behind_lossy_names() {
+        check_submodule_path_bytes(Some(2));
+    }
+
     #[test]
     fn submodules_inspect_update_stage_and_reject_partial_staging() {
         let (_source_dir, source) = repo();
@@ -743,6 +823,12 @@ mod tests {
             .as_str()
             .unwrap()
             .ends_with(&base64::engine::general_purpose::STANDARD.encode(before)));
+        let file_image = serde_json::to_value(
+            repo.file_revision_diff(&id, "picture with spaces.svg", None, DiffOptions::default())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file_image["images"], image["images"]);
         let linked_dir = tempfile::tempdir().unwrap();
         let linked_path = linked_dir.path().join("linked");
         repo.run([
@@ -791,6 +877,13 @@ mod tests {
             serde_json::to_value(repo.history_diff(&id, DiffOptions::default()).unwrap()).unwrap();
         assert_eq!(missing["images"][0]["after"]["error"], "lfsImageMissing");
         assert!(missing["images"][0]["after"]["dataUrl"].is_null());
+        let file_missing = serde_json::to_value(
+            repo.file_revision_diff(&id, "picture with spaces.svg", None, DiffOptions::default())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file_missing["images"], missing["images"]);
+        assert!(!repo.lfs_object_path(oid).unwrap().exists());
         let staged_pointer = repo.text(["show", ":picture with spaces.svg"]).unwrap();
         fs::write(
             repo.0.join("picture with spaces.svg"),

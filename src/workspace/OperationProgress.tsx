@@ -10,14 +10,14 @@ export default function OperationProgress({ activity }: { activity?: GitActivity
   const current = activity ?? context;
   const transfer = current?.transfer;
   const transferId = transfer?.id;
-  const [now, setNow] = useState(Date.now);
+  const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     if (!transferId) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    const timer = window.setInterval(() => setNow(performance.now()), 500);
     return () => window.clearInterval(timer);
   }, [transferId]);
   if (!transfer || !current) return null;
-  const seconds = Math.max(0, Math.floor((now - transfer.started) / 1000));
+  const seconds = Math.max(0, Math.floor((now - transfer.timerStarted) / 1000));
   const label =
     transfer.label ?? (transfer.kind === "clone" ? "cloningRepository" : "fetchingRepository");
   return (

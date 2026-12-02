@@ -1,7 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -9,16 +11,19 @@ import {
 } from "react";
 import Notice from "./Notice";
 import type { PaneAxis } from "./PaneDivider";
+import GitModal from "./dialogs/GitModal";
 import About from "./dialogs/About";
-import { LocaleContext, localeKey, readLocale } from "./i18n";
+import { LocaleContext, localeKey, readLocale, useTranslation } from "./i18n";
 import type { Locale } from "./i18n/messages";
 import { native } from "./lib/git";
+import { isComposing } from "./lib/keyboard";
 import { preferences } from "./lib/preferences";
 import RepositoryTabs from "./workspace/RepositoryTabs";
 import RepositoryWorkspace from "./workspace/RepositoryWorkspace";
 import { readTheme } from "./workspace/preferences";
 import type { RepositoryTab } from "./workspace/types";
 import { useRepositorySession } from "./workspace/useRepositorySession";
+import { useExitGuard } from "./workspace/useExitGuard";
 
 const themeKey = "diffinch.theme";
 const sidebarWidthKey = "diffinch.sidebarWidth";
@@ -59,6 +64,8 @@ export default function App() {
 }
 
 function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: Locale) => void }) {
+  const { t } = useTranslation();
+  const closeDescriptionId = useId();
   const storageError = useSyncExternalStore(preferences.subscribe, preferences.getError);
   const [aboutOpen, setAboutOpen] = useState(false);
   useEffect(() => {
@@ -94,6 +101,24 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
     reorderTab,
     forgetWorktree,
   } = useRepositorySession();
+  const exitGuard = useExitGuard(closeTab, (path) => {
+    if (path)
+      setSession((current) =>
+        current.activePath === path ? current : { ...current, activePath: path },
+      );
+  });
+  const [changeCounts, setChangeCounts] = useState<ReadonlyMap<RepositoryTab, number>>(
+    () => new Map(),
+  );
+  const reportChangeCount = useCallback((tab: RepositoryTab, count: number | null) => {
+    setChangeCounts((current) => {
+      if (count === null ? !current.has(tab) : current.get(tab) === count) return current;
+      const next = new Map(current);
+      if (count === null) next.delete(tab);
+      else next.set(tab, count);
+      return next;
+    });
+  }, []);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -118,9 +143,10 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
   const repositoryTabs = (
     <RepositoryTabs
       tabs={tabs}
+      changeCounts={changeCounts}
       activePath={activePath}
       onSelect={(path) => setSession((current) => ({ ...current, activePath: path }))}
-      onClose={closeTab}
+      onClose={exitGuard.closeTab}
       onReorder={reorderTab}
     />
   );
@@ -128,6 +154,12 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
   return (
     <div
       className="app-shell"
+      onKeyDownCapture={(event) => {
+        if (!isComposing(event.nativeEvent)) return;
+        // IME keys belong to text entry, including Enter's implicit form submit.
+        if (event.key === "Enter") event.preventDefault();
+        event.stopPropagation();
+      }}
       style={
         {
           "--sidebar-saved-width": sidebarWidth === null ? undefined : `${sidebarWidth}px`,
@@ -145,7 +177,7 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
           active={tab.snapshot.path === (activePath ?? "")}
           restoring={activePath === null}
           acceptRepo={acceptRepo}
-          forgetWorktree={forgetWorktree}
+          forgetWorktree={(path) => exitGuard.closeTab(path, forgetWorktree)}
           repositoryTabs={repositoryTabs}
           recents={recents}
           split={split}
@@ -159,9 +191,45 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
           locale={locale}
           setLocale={setLocale}
           onAbout={() => setAboutOpen(true)}
+          onUnsavedChange={exitGuard.report}
+          onOperationChange={exitGuard.reportOperation}
+          onChangeCount={reportChangeCount}
         />
       ))}
+      {exitGuard.target !== null && (
+        <GitModal
+          title={t(exitGuard.target.kind === "app" ? "quitUnsavedTitle" : "closeUnsavedTitle")}
+          onClose={exitGuard.cancel}
+          descriptionId={
+            exitGuard.target.kind === "app"
+              ? closeDescriptionId
+              : `${closeDescriptionId} ${closeDescriptionId}-path`
+          }
+        >
+          <div className="modal-form">
+            <p id={closeDescriptionId}>
+              {t(exitGuard.target.kind === "app" ? "quitUnsavedHelp" : "closeUnsavedHelp")}
+            </p>
+            {exitGuard.target.kind === "tab" && (
+              <p className="close-target-path" id={`${closeDescriptionId}-path`}>
+                <code>{exitGuard.target.path}</code>
+              </p>
+            )}
+            <div className="modal-actions">
+              <button className="plain-button" onClick={exitGuard.cancel}>
+                {t("keepEditing")}
+              </button>
+              <button className="primary-button danger" onClick={exitGuard.confirm}>
+                {t(exitGuard.target.kind === "app" ? "discardAndQuit" : "discardAndCloseTab")}
+              </button>
+            </div>
+          </div>
+        </GitModal>
+      )}
       {aboutOpen && <About onClose={() => setAboutOpen(false)} />}
+      {exitGuard.error && (
+        <Notice message={exitGuard.error} error onDismiss={exitGuard.dismissError} />
+      )}
       {storageError ? (
         <Notice message={{ key: storageError }} error onDismiss={preferences.dismissError} />
       ) : (

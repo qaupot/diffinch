@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useTranslation } from "./i18n";
+import { isComposing } from "./lib/keyboard";
 
 function measure(divider: HTMLDivElement) {
   const sidebar = divider.parentElement!;
@@ -96,6 +97,14 @@ export default function SidebarDivider({
   }
 
   function resizeWithKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      isComposing(event.nativeEvent)
+    )
+      return;
     const { min, max, width } = measure(event.currentTarget);
     const step = event.shiftKey ? 40 : 10;
     switch (event.key) {
@@ -112,6 +121,7 @@ export default function SidebarDivider({
         onResize(max);
         break;
       case "Enter":
+        stopDrag(event.currentTarget);
         onResize(null);
         break;
       case "Escape":

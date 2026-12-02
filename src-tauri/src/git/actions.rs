@@ -1,6 +1,6 @@
 use super::{
     conflicts::{conflict_io, has_conflict_markers},
-    model::{Action, HeadTarget, RemoteRefKind, Settings},
+    model::{Action, DiffOptions, HeadTarget, RemoteRefKind, Settings},
     process::execute,
     refs::validate_oid,
     trim_line, Repo, Result, OUTPUT_LIMIT,
@@ -96,8 +96,8 @@ impl Repo {
         prompt: Option<&super::SigningPromptHandler<'_>>,
     ) -> Result<&'static str> {
         let message = match action {
-            Action::OpenEditor { file, editor } => {
-                self.open_editor(&file, editor)?;
+            Action::OpenEditor { target, editor } => {
+                self.open_editor(target, editor)?;
                 "editorOpened"
             }
             Action::MergeTool { id } => {
@@ -138,10 +138,13 @@ impl Repo {
                 if conflict.token != token {
                     return Err("staleConflict".into());
                 }
-                if text.len() > OUTPUT_LIMIT
-                    || text.contains('\0')
-                    || has_conflict_markers(&text, conflict.marker_size)
-                {
+                if text.contains('\0') {
+                    return Err("conflictResultNul".into());
+                }
+                if text.len() > OUTPUT_LIMIT {
+                    return Err("conflictResultTooLarge".into());
+                }
+                if has_conflict_markers(&text, conflict.marker_size) {
                     return Err("unresolvedConflict".into());
                 }
                 std::fs::write(self.conflict_path(&id)?, text).map_err(conflict_io)?;
@@ -154,6 +157,7 @@ impl Repo {
                 index,
                 token,
                 page,
+                context,
                 lines,
             } => {
                 self.apply_hunk(
@@ -161,7 +165,11 @@ impl Repo {
                     staged,
                     index,
                     &token,
-                    page.unwrap_or(0),
+                    DiffOptions {
+                        page: page.unwrap_or(0),
+                        context,
+                        ..Default::default()
+                    },
                     lines.as_deref(),
                 )?;
                 if lines.is_some() && staged {
@@ -330,8 +338,11 @@ impl Repo {
                 self.switch(&name, remote)?;
                 "branchSwitched"
             }
-            Action::DeleteBranch { name } => {
+            Action::DeleteBranch { name, tip } => {
                 self.check_ref("refs/heads/", &name)?;
+                self.check_reference_tip(&format!("refs/heads/{name}"), &tip, "staleBranch")?;
+                // Keep Git's mergedness, worktree-occupancy, and config cleanup
+                // behavior; never replace this with a forced reference deletion.
                 self.run(["branch", "--delete", "--", &name])?;
                 "branchDeleted"
             }
@@ -446,9 +457,13 @@ impl Repo {
                 }
                 "tagCreated"
             }
-            Action::DeleteTag { name } => {
+            Action::DeleteTag { name, object_id } => {
                 self.check_ref("refs/tags/", &name)?;
-                self.run(["tag", "--delete", "--", &name])?;
+                let reference = format!("refs/tags/{name}");
+                self.check_reference_tip(&reference, &object_id, "staleTag")?;
+                // Compare-and-delete also protects against changes after the
+                // check. Delete a symbolic tag itself, never its target branch.
+                self.run(["update-ref", "--no-deref", "-d", &reference, &object_id])?;
                 "tagDeleted"
             }
             Action::DeleteRemoteRef {

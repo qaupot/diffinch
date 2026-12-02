@@ -1,6 +1,7 @@
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { CloneRequest } from "../dialogs/ActionDialog";
 import { errorMessage, useTranslation } from "../i18n";
-import type { MessageKey } from "../i18n/messages";
+import { messages, type MessageKey } from "../i18n/messages";
 import { readHiddenBranches, visibleHistory } from "../lib/branches";
 import { git, inAppSigning, type Action, type FileChange, type Snapshot } from "../lib/git";
 import type { useCommitDraft } from "./CommitComposer";
@@ -10,6 +11,19 @@ import type { GitActivity } from "./useGitActivity";
 import type { RepositoryState } from "./useRepositoryState";
 import type { WorkspaceDialogs } from "./useWorkspaceDialogs";
 import { useSigningPassphrase } from "./useSigningPassphrase";
+
+function operationLabel(action: Action): MessageKey {
+  if (["stage", "stageFiles"].includes(action.kind)) return "stageChanges";
+  if (["unstage", "unstageFiles"].includes(action.kind)) return "unstageChanges";
+  if (action.kind === "hunk") return action.staged ? "unstageHunk" : "stageHunk";
+  if (action.kind === "resolveConflict") return "resolveConflictTitle";
+  if (action.kind === "openEditor") return "openInEditor";
+  if (action.kind === "mergeTool") return "runningMergeTool";
+  if (action.kind === "repositoryTool") return "runningGitOperation";
+  if (Object.hasOwn(messages, action.kind) && !messages[action.kind as MessageKey][0].includes("{"))
+    return action.kind as MessageKey;
+  return "runningGitOperation";
+}
 
 export function useGitOperations({
   repository,
@@ -21,6 +35,7 @@ export function useGitOperations({
   forgetWorktree,
   closeMenu,
   onConflict,
+  onConflictResolved,
   setNotice,
 }: {
   repository: RepositoryState;
@@ -32,6 +47,7 @@ export function useGitOperations({
   forgetWorktree: (path: string) => void;
   closeMenu: () => void;
   onConflict: () => void;
+  onConflictResolved?: (id: string) => void;
   setNotice: (notice: WorkspaceNotice | null) => void;
 }) {
   const { t } = useTranslation();
@@ -41,6 +57,14 @@ export function useGitOperations({
   const { setModal, setModalError } = dialogs;
   const { setSign } = draft;
   const signing = useSigningPassphrase(repo.path);
+  const openerVisit = useMemo(() => ({ path: repo.path }), [repo.path]);
+  const liveOpenerVisit = useRef<typeof openerVisit | null>(null);
+  useLayoutEffect(() => {
+    liveOpenerVisit.current = openerVisit;
+    return () => {
+      liveOpenerVisit.current = null;
+    };
+  }, [openerVisit]);
 
   async function confirmDiscard(file: FileChange) {
     if (!repo.path || restoring || inFlight.current) return;
@@ -66,7 +90,7 @@ export function useGitOperations({
   }
 
   async function openRepo(kind: "open" | "init", givenPath?: string) {
-    if (restoring || inFlight.current) return;
+    if (restoring || inFlight.current || liveOpenerVisit.current !== openerVisit) return;
     inFlight.current = true;
     closeMenu();
     setNotice(null);
@@ -75,13 +99,14 @@ export function useGitOperations({
       const path =
         givenPath ??
         (await git.chooseFolder(t(kind === "init" ? "initRepository" : "openRepository")));
-      if (!path) return;
+      if (!path || liveOpenerVisit.current !== openerVisit) return;
       const snapshot = await (kind === "init"
         ? git.init(path)
         : git.snapshot(path, undefined, readHiddenBranches(path)));
-      acceptRepo(snapshot, undefined, repo.path);
+      if (liveOpenerVisit.current === openerVisit) acceptRepo(snapshot, undefined, repo.path);
     } catch (error) {
-      setNotice({ message: errorMessage(error), error: true });
+      if (liveOpenerVisit.current === openerVisit)
+        setNotice({ message: errorMessage(error), error: true });
     } finally {
       setBusy(false);
       inFlight.current = false;
@@ -123,9 +148,10 @@ export function useGitOperations({
                     ? "creatingCommit"
                     : next.kind === "mergeTool"
                       ? "runningMergeTool"
-                      : "runningGitOperation",
+                      : operationLabel(next),
             );
       completed = true;
+      if (next.kind === "resolveConflict") onConflictResolved?.(next.id);
       if (next.kind === "removeWorktree") forgetWorktree(next.path);
       if (fromModal) setModal(null);
       if (next.kind === "commit") {

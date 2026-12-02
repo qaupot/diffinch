@@ -13,6 +13,7 @@ vi.hoisted(() => {
 
 beforeAll(() => {
   HTMLElement.prototype.scrollTo = vi.fn();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -29,6 +30,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  vi.stubGlobal("ClipboardItem", undefined);
   vi.spyOn(git, "jsonDiff").mockResolvedValue({ text: "", truncated: false, hunkToken: null });
   vi.spyOn(git, "commitMessage").mockResolvedValue("Saved work\n");
 });
@@ -52,15 +54,16 @@ function repository() {
     { name: "feature/sidebar", tip, current: false, remote: false, upstream: "" },
     { name: "origin/main", tip, current: false, remote: true, upstream: "" },
   ];
-  repo.tags = [{ name: "v1.0", tip }];
+  repo.tags = [{ name: "v1.0", tip, objectId: "b".repeat(40) }];
   repo.remotes = [{ name: "origin", url: "https://example.invalid/repo.git" }];
   repo.stashes = [{ id: "stash@{0}", tip, subject: "On main: saved draft" }];
   repo.status.files = [fileChange("notes")];
   return repo;
 }
 
-async function setup(repo: Snapshot = repository(), restoring = false) {
+async function setup(repo: Snapshot = repository(), restoring = false, recents: string[] = []) {
   const action = vi.spyOn(git, "action").mockResolvedValue("tagCreated");
+  const acceptRepo = vi.fn();
   vi.spyOn(git, "snapshot").mockResolvedValue(repo);
   await act(async () =>
     render(
@@ -68,10 +71,10 @@ async function setup(repo: Snapshot = repository(), restoring = false) {
         tab={{ snapshot: repo }}
         active
         restoring={restoring}
-        acceptRepo={vi.fn()}
+        acceptRepo={acceptRepo}
         forgetWorktree={vi.fn()}
         repositoryTabs={null}
-        recents={[]}
+        recents={recents}
         split={false}
         setLayout={vi.fn()}
         saveChangesWidth={vi.fn()}
@@ -86,7 +89,7 @@ async function setup(repo: Snapshot = repository(), restoring = false) {
       />,
     ),
   );
-  return { repo, action };
+  return { repo, action, acceptRepo };
 }
 
 function branchGroup(scope: "Local" | "Remote", expanded: boolean) {
@@ -98,6 +101,280 @@ function branchGroup(scope: "Local" | "Remote", expanded: boolean) {
 
 function expand(name: string | RegExp) {
   fireEvent.click(screen.getByRole("button", { name, expanded: false }));
+}
+
+it.each(["menu", "start"])(
+  "keeps exact recent-repository names and opens the untouched path from the %s view",
+  async (surface) => {
+    const entries = [
+      ["/repos/name\\suffix", "name\\suffix"],
+      ["/repos/suffix", "suffix"],
+      ["/repos/folder/", "folder"],
+      ["C:\\repos\\windows", "windows"],
+      ["/", "/"],
+      ["C:\\", "C:\\"],
+      ["\\\\host\\share", "\\\\host\\share"],
+    ];
+    const initial = surface === "start" ? snapshot("") : repository();
+    const { action, acceptRepo } = await setup(
+      initial,
+      false,
+      entries.map(([path]) => path),
+    );
+    const choose = vi.spyOn(git, "chooseFolder");
+    if (surface === "menu") fireEvent.click(screen.getByRole("button", { name: "Add repository" }));
+    const region = within(
+      surface === "menu"
+        ? screen.getByRole("menu", { name: "Add repository" })
+        : screen.getByRole("region", { name: "Recent repositories" }),
+    );
+    for (const [path, name] of entries) {
+      const button = region.getByTitle(path);
+      const label =
+        surface === "start" ? button.querySelector("strong") : button.querySelector("span");
+      expect(label?.textContent, path).toBe(name);
+    }
+    const [path] = entries[0];
+    const opened = snapshot(path);
+    vi.mocked(git.snapshot).mockResolvedValueOnce(opened);
+    fireEvent.click(region.getByTitle(path));
+    await waitFor(() => expect(acceptRepo).toHaveBeenCalledWith(opened, undefined, initial.path));
+    expect(git.snapshot).toHaveBeenCalledWith(path, undefined, []);
+    expect(choose).not.toHaveBeenCalled();
+    expect(action).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["open", "init"] as const)(
+  "does not resume %s when the native folder picker outlives its workspace",
+  async (kind) => {
+    const pending = deferred<string | null>();
+    vi.spyOn(git, "chooseFolder").mockReturnValue(pending.promise);
+    const init = vi.spyOn(git, "init").mockResolvedValue(snapshot("/late"));
+    const { acceptRepo } = await setup();
+    vi.mocked(git.snapshot).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Add repository" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", {
+        name: kind === "open" ? /^Open Repository/ : "Initialize Repository",
+      }),
+    );
+    expect(git.chooseFolder).toHaveBeenCalledOnce();
+    cleanup();
+    await act(async () => pending.resolve("/late"));
+    expect(init).not.toHaveBeenCalled();
+    expect(git.snapshot).not.toHaveBeenCalled();
+    expect(acceptRepo).not.toHaveBeenCalled();
+  },
+);
+
+async function openFolderDialog(kind: "clone" | "worktree") {
+  if (kind === "clone") {
+    fireEvent.click(screen.getByRole("button", { name: "Add repository" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clone Repository" }));
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "Worktrees" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create worktree" }));
+  }
+  return within(screen.getByRole("dialog"));
+}
+
+it.each([
+  ["/repository", "/"],
+  ["C:/repository", "C:/"],
+  ["C:\\Users\\dev\\repository", "C:\\Users\\dev"],
+  ["\\\\server\\share\\repository", "\\\\server\\share"],
+  ["/projects/strange\\name/repository", "/projects/strange\\name"],
+])("uses the containing directory of %s for a new worktree", async (path, parent) => {
+  const repo = { ...repository(), path };
+  const choose = vi.spyOn(git, "chooseFolder");
+  const { action } = await setup(repo);
+  const dialog = await openFolderDialog("worktree");
+  expect(dialog.getByRole<HTMLInputElement>("textbox", { name: /^Destination folder/ }).value).toBe(
+    parent,
+  );
+  fireEvent.change(dialog.getByRole("textbox", { name: "Folder name" }), {
+    target: { value: "next-checkout" },
+  });
+  fireEvent.change(dialog.getByRole("textbox", { name: "New Branch" }), {
+    target: { value: "next-branch" },
+  });
+  fireEvent.submit(dialog.getByRole("button", { name: "Create worktree" }).closest("form")!);
+  await waitFor(() =>
+    expect(action).toHaveBeenCalledWith(
+      path,
+      {
+        kind: "createWorktree",
+        parent,
+        name: "next-checkout",
+        mode: "newBranch",
+        branch: "next-branch",
+        start: "HEAD",
+      },
+      expect.any(String),
+      expect.any(Function),
+    ),
+  );
+  expect(choose).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it.each(["clone", "worktree"] as const)(
+  "ignores an old folder choice after reopening a %s dialog",
+  async (kind) => {
+    const pending = deferred<string | null>();
+    vi.spyOn(git, "chooseFolder")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce("/current");
+    const { action } = await setup();
+    let dialog = await openFolderDialog("clone");
+    fireEvent.click(dialog.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    dialog = await openFolderDialog(kind);
+    fireEvent.change(dialog.getByRole("textbox", { name: "Folder name" }), {
+      target: { value: "draft-name" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Choose…" }));
+    await waitFor(() =>
+      expect(
+        dialog.getByRole<HTMLInputElement>("textbox", { name: /^Destination folder/ }).value,
+      ).toBe("/current"),
+    );
+    await act(async () => pending.resolve("/obsolete"));
+    expect(
+      dialog.getByRole<HTMLInputElement>("textbox", { name: /^Destination folder/ }).value,
+    ).toBe("/current");
+    expect(dialog.getByRole<HTMLInputElement>("textbox", { name: "Folder name" }).value).toBe(
+      "draft-name",
+    );
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(action).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["clone", "worktree"] as const)(
+  "ignores an old folder-picker error after opening a new %s dialog",
+  async (kind) => {
+    const pending = deferred<string | null>();
+    vi.spyOn(git, "chooseFolder").mockReturnValueOnce(pending.promise);
+    const { action } = await setup();
+    let dialog = await openFolderDialog("clone");
+    fireEvent.click(dialog.getByRole("button", { name: "Choose…" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    dialog = await openFolderDialog(kind);
+    fireEvent.change(dialog.getByRole("textbox", { name: "Folder name" }), {
+      target: { value: "draft-name" },
+    });
+    await act(async () => pending.reject({ key: "gitOutput", detail: "Obsolete folder error" }));
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(dialog.getByRole<HTMLInputElement>("textbox", { name: "Folder name" }).value).toBe(
+      "draft-name",
+    );
+    expect(action).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["clone", "worktree"] as const)(
+  "serializes %s folder choices and waits before submission without losing form values",
+  async (kind) => {
+    const pending = deferred<string | null>();
+    const retry = deferred<string | null>();
+    const choose = vi
+      .spyOn(git, "chooseFolder")
+      .mockResolvedValueOnce("/selected")
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce({ key: "gitOutput", detail: "Folder lookup failed" })
+      .mockReturnValueOnce(retry.promise);
+    const clone = vi.spyOn(git, "clone").mockResolvedValue(snapshot("/final/draft-name"));
+    const { repo, action } = await setup();
+    const dialog = await openFolderDialog(kind);
+    if (kind === "clone")
+      fireEvent.change(dialog.getByRole("textbox", { name: "Repository URL" }), {
+        target: { value: "https://example.invalid/repo.git" },
+      });
+    else
+      fireEvent.change(dialog.getByRole("textbox", { name: "New Branch" }), {
+        target: { value: "new-checkout" },
+      });
+    fireEvent.change(dialog.getByRole("textbox", { name: "Folder name" }), {
+      target: { value: "draft-name" },
+    });
+    const folder = dialog.getByRole<HTMLInputElement>("textbox", { name: /^Destination folder/ });
+    const pick = dialog.getByRole<HTMLButtonElement>("button", { name: "Choose…" });
+    const submit = dialog.getByRole<HTMLButtonElement>("button", {
+      name: kind === "clone" ? "Clone" : "Create worktree",
+    });
+    fireEvent.click(pick);
+    await waitFor(() => expect(folder.value).toBe("/selected"));
+    fireEvent.click(pick);
+    expect(pick.disabled).toBe(true);
+    expect(submit.disabled).toBe(true);
+    fireEvent.click(pick);
+    fireEvent.submit(submit.closest("form")!);
+    expect(choose).toHaveBeenCalledTimes(2);
+    expect(clone).not.toHaveBeenCalled();
+    expect(action).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(null));
+    expect(pick.disabled).toBe(false);
+    expect(submit.disabled).toBe(false);
+    expect(folder.value).toBe("/selected");
+    fireEvent.click(pick);
+    expect((await dialog.findByRole("alert")).textContent).toBe("Folder lookup failed");
+    expect(folder.value).toBe("/selected");
+    fireEvent.click(pick);
+    expect(dialog.queryByRole("alert")).toBeNull();
+    await act(async () => retry.resolve("/final"));
+    expect(folder.value).toBe("/final");
+    expect(dialog.getByRole<HTMLInputElement>("textbox", { name: "Folder name" }).value).toBe(
+      "draft-name",
+    );
+    fireEvent.submit(submit.closest("form")!);
+    if (kind === "clone") {
+      await waitFor(() =>
+        expect(clone).toHaveBeenCalledWith(
+          "https://example.invalid/repo.git",
+          "/final",
+          "draft-name",
+          expect.any(String),
+          expect.any(Function),
+        ),
+      );
+      expect(action).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() =>
+        expect(action).toHaveBeenCalledWith(
+          repo.path,
+          {
+            kind: "createWorktree",
+            parent: "/final",
+            name: "draft-name",
+            mode: "newBranch",
+            branch: "new-checkout",
+            start: "HEAD",
+          },
+          expect.any(String),
+          expect.any(Function),
+        ),
+      );
+      expect(clone).not.toHaveBeenCalled();
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+);
+
+function supportDeferredClipboard() {
+  vi.stubGlobal(
+    "ClipboardItem",
+    class {
+      constructor(private data: Record<string, Promise<Blob>>) {}
+      getType(type: string) {
+        return this.data[type];
+      }
+    },
+  );
+  return vi.fn<Clipboard["write"]>().mockImplementation(async (items) => {
+    await items[0].getType("text/plain");
+  });
 }
 
 it("reserves the Add repository button's width when space for tabs runs out", async () => {
@@ -498,12 +775,15 @@ it.each(["Compare", "File history", "Git LFS", "Commit graph", "Find", "Branches
       kind: "catalog",
       data: { revision: repo.status.head!, files: ["notes.txt"] },
     });
-    const tools = vi.spyOn(git, "repositoryTools").mockResolvedValue({
-      kind: "lfs",
-      available: true,
-      version: "git-lfs/test",
-      patterns: "",
-      files: [],
+    const tools = vi.spyOn(git, "inspectRepository").mockResolvedValue({
+      kind: "tools",
+      data: {
+        kind: "lfs",
+        available: true,
+        version: "git-lfs/test",
+        patterns: "",
+        files: [],
+      },
     });
     await setup(repo);
     fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), {
@@ -537,7 +817,12 @@ it.each(["Compare", "File history", "Git LFS", "Commit graph", "Find", "Branches
       expect(
         await screen.findByRole("button", { name: "Enable LFS in this repository" }),
       ).toBeTruthy();
-      expect(tools).toHaveBeenCalledWith(repo.path, "lfs");
+      expect(tools).toHaveBeenCalledWith(
+        repo.path,
+        { kind: "tools", tool: "lfs" },
+        expect.any(String),
+        expect.any(Function),
+      );
     } else if (view === "Branches") {
       expect(await screen.findByRole("heading", { name: "Branches", level: 1 })).toBeTruthy();
     } else {
@@ -613,9 +898,15 @@ const deletions: [string, string, string, string, Action][] = [
     "feature/sidebar",
     "Delete feature/sidebar",
     "Delete branch",
-    { kind: "deleteBranch", name: "feature/sidebar" },
+    { kind: "deleteBranch", name: "feature/sidebar", tip: "a".repeat(40) },
   ],
-  ["Tags", "v1.0", "Delete tag v1.0", "Delete tag", { kind: "deleteTag", name: "v1.0" }],
+  [
+    "Tags",
+    "v1.0",
+    "Delete tag v1.0",
+    "Delete tag",
+    { kind: "deleteTag", name: "v1.0", objectId: "b".repeat(40) },
+  ],
   [
     "Stashes",
     "stash@{0}",
@@ -651,6 +942,58 @@ it("keeps a tall graph context menu inside the window at the pointer's edge", as
   expect(panel.style.left).toBe("8px");
   expect(panel.style.top).toBe(`${innerHeight - 480 - 8}px`);
 });
+
+it.each(["success", "failure"] as const)(
+  "ignores an old clipboard %s after a newer copy or Git operation completes",
+  async (outcome) => {
+    const first = deferred<void>();
+    const duringOperation = deferred<void>();
+    const writeText = vi
+      .fn<Clipboard["writeText"]>()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(duringOperation.promise);
+    vi.spyOn(window, "navigator", "get").mockReturnValue(
+      Object.create(navigator, { clipboard: { value: { writeText } } }),
+    );
+    const { action } = await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+    await screen.findByRole("region", { name: "Commit graph" });
+    const row = screen.getByRole("button", { name: /^Saved work,/ });
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+    fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+    await screen.findByText("Commit SHA copied");
+    await act(async () =>
+      outcome === "success" ? first.resolve() : first.reject(new Error("old clipboard failure")),
+    );
+    expect(screen.getByText("Commit SHA copied")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+    expect(screen.queryByText("Commit SHA copied")).toBeNull();
+    action.mockRejectedValueOnce({ key: "gitOutput", detail: "newest operation failure" });
+    fireEvent.click(screen.getByRole("button", { name: "Changes1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stage notes.txt" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("newest operation failure"),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name: "Stage notes.txt" }).disabled,
+      ).toBe(false),
+    );
+    await act(async () =>
+      outcome === "success"
+        ? duringOperation.resolve()
+        : duringOperation.reject(new Error("late clipboard failure")),
+    );
+    expect(screen.getByRole("alert").textContent).toContain("newest operation failure");
+    expect(screen.queryByText("Commit title copied")).toBeNull();
+  },
+);
 
 it("copies the graph commit's title and SHA separately and reports clipboard failures", async () => {
   const writeText = vi.fn<Clipboard["writeText"]>().mockResolvedValue(undefined);
@@ -719,6 +1062,243 @@ it("shows the selected commit body beneath the graph and ignores superseded read
   expect(graph.queryByRole("region", { name: "Commit description" })).toBeNull();
 });
 
+it("retries a failed commit description without changing the selected commit or graph viewport", async () => {
+  const recovered = deferred<string>();
+  const read = vi
+    .mocked(git.commitMessage)
+    .mockRejectedValueOnce({ key: "gitOutput", detail: "description unavailable" })
+    .mockRejectedValueOnce({ key: "gitOutput", detail: "still unavailable" })
+    .mockReturnValueOnce(recovered.promise);
+  const { repo } = await setup();
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  const graph = await screen.findByRole("region", { name: "Commit graph" });
+  const row = within(graph).getByRole("button", { name: /^Saved work,/ });
+  fireEvent.click(row);
+  const description = within(await screen.findByRole("region", { name: "Commit description" }));
+  expect((await description.findByRole("alert")).textContent).toContain("description unavailable");
+  const viewport = graph.querySelector<HTMLElement>(".graph-scroll")!;
+  viewport.scrollTop = 125;
+  fireEvent.click(description.getByRole("button", { name: "Retry loading description" }));
+  await waitFor(() =>
+    expect(description.getByRole("alert").textContent).toContain("still unavailable"),
+  );
+  fireEvent.click(description.getByRole("button", { name: "Retry loading description" }));
+  expect(description.getByRole("status").textContent).toBe("Loading description…");
+  expect(description.queryByRole("button")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenLastCalledWith(repo.path, repo.commits[0].id);
+  expect(row.getAttribute("aria-pressed")).toBe("true");
+  expect(viewport.scrollTop).toBe(125);
+  await act(async () => recovered.resolve("Saved work\n\nRecovered body\n"));
+  expect(description.getByText("Recovered body")).toBeTruthy();
+  expect(description.queryByRole("alert")).toBeNull();
+  expect(viewport.scrollTop).toBe(125);
+});
+
+it("copies a found commit's SHA and original message while preserving the search and commit draft", async () => {
+  const writeText = vi.fn<Clipboard["writeText"]>().mockResolvedValue(undefined);
+  vi.spyOn(window, "navigator", "get").mockReturnValue(
+    Object.create(navigator, { clipboard: { value: { writeText } } }),
+  );
+  const repo = repository();
+  const found = {
+    ...repo.commits[0],
+    id: "b".repeat(40),
+    shortId: "bbbbbbb",
+    subject: "Found title folded by Git",
+    description: "Displayed body",
+    references: "release/search",
+  };
+  const search = vi
+    .spyOn(git, "searchCommits")
+    .mockResolvedValue({ commits: [found], hasMore: false });
+  const message = "Found title\n  folded by Git\n\n본문 日本語\n\n  preserved spaces  \n\n";
+  vi.mocked(git.commitMessage).mockResolvedValue(message);
+  const { action } = await setup(repo);
+  fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), {
+    target: { value: "Keep my draft" },
+  });
+  fireEvent.click(
+    within(screen.getByRole("complementary", { name: "Repository navigation" })).getByRole(
+      "button",
+      { name: "Find" },
+    ),
+  );
+  const panel = within(await screen.findByRole("region", { name: "Find commits" }));
+  const input = panel.getByRole<HTMLInputElement>("textbox", { name: "Find a commit" });
+  fireEvent.change(input, { target: { value: "Found" } });
+  const details = within(await panel.findByRole("region", { name: "Commit description" }));
+  fireEvent.click(details.getByRole("button", { name: "Copy commit SHA" }));
+  await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(found.id));
+  expect(git.commitMessage).not.toHaveBeenCalled();
+  fireEvent.click(details.getByRole("button", { name: "Copy full commit message" }));
+  expect(await screen.findByText("Commit message copied")).toBeTruthy();
+  expect(git.commitMessage).toHaveBeenCalledExactlyOnceWith(repo.path, found.id);
+  expect(writeText).toHaveBeenLastCalledWith(message);
+  expect(input.value).toBe("Found");
+  expect(search).toHaveBeenCalledTimes(1);
+  expect(action).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^Changes/ }));
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" }).value).toBe(
+    "Keep my draft",
+  );
+});
+
+it("copies the complete commit message verbatim and recovers from read and clipboard failures", async () => {
+  const writeText = vi.fn<Clipboard["writeText"]>().mockResolvedValue(undefined);
+  vi.spyOn(window, "navigator", "get").mockReturnValue(
+    Object.create(navigator, { clipboard: { value: { writeText } } }),
+  );
+  const repo = repository();
+  repo.commits[0].description = "Already displayed body";
+  const pending = deferred<string>();
+  const message = "제목 첫 줄\n  second title line\n\n본문 日本語\n\n  indented detail  \n\n";
+  const read = vi
+    .mocked(git.commitMessage)
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue(message);
+  await setup(repo);
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
+  const row = screen.getByRole("button", { name: /^Saved work,/ });
+  const copyMessage = () => {
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  };
+  copyMessage();
+  expect(screen.queryByText("Commit message copied")).toBeNull();
+  expect(read).toHaveBeenLastCalledWith(repo.path, repo.commits[0].id);
+  expect(writeText).not.toHaveBeenCalled();
+  await act(async () => pending.resolve(message));
+  expect(writeText).toHaveBeenLastCalledWith(message);
+  expect(screen.getByText("Commit message copied")).toBeTruthy();
+
+  read.mockRejectedValueOnce({ key: "gitOutput", detail: "message unavailable" });
+  copyMessage();
+  expect((await screen.findByRole("alert")).textContent).toContain("message unavailable");
+  expect(writeText).toHaveBeenCalledTimes(1);
+
+  writeText.mockRejectedValueOnce(new Error("Clipboard denied"));
+  copyMessage();
+  await waitFor(() =>
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t copy the commit message."),
+  );
+  copyMessage();
+  expect(await screen.findByText("Commit message copied")).toBeTruthy();
+  expect(writeText).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(
+  (["copy", "operation", "unmount"] as const).flatMap((next) =>
+    ([false, true] as const).map((deferredContent) => ({ next, deferredContent })),
+  ),
+)(
+  "does not copy a message whose read was superseded by $next (deferred content: $deferredContent)",
+  async ({ next, deferredContent }) => {
+    const pending = deferred<string>();
+    const writeText = vi.fn<Clipboard["writeText"]>().mockResolvedValue(undefined);
+    const write = deferredContent ? supportDeferredClipboard() : undefined;
+    vi.spyOn(window, "navigator", "get").mockReturnValue(
+      Object.create(navigator, { clipboard: { value: { writeText, write } } }),
+    );
+    const repo = repository();
+    repo.commits[0].description = "Existing description";
+    vi.mocked(git.commitMessage).mockReturnValueOnce(pending.promise);
+    const { action } = await setup(repo);
+    fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+    await screen.findByRole("region", { name: "Commit graph" });
+    const row = screen.getByRole("button", { name: /^Saved work,/ });
+    fireEvent.contextMenu(row);
+    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+    const content = write?.mock.calls[0][0][0].getType("text/plain");
+    const abandoned = content && expect(content).rejects.toMatchObject({ name: "AbortError" });
+    if (next === "copy") {
+      fireEvent.contextMenu(row);
+      fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+      await screen.findByText("Commit SHA copied");
+    } else if (next === "operation") {
+      action.mockRejectedValueOnce({ key: "gitOutput", detail: "new operation failure" });
+      fireEvent.click(screen.getByRole("button", { name: "Changes1" }));
+      fireEvent.click(screen.getByRole("button", { name: "Stage notes.txt" }));
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain("new operation failure"),
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByRole<HTMLButtonElement>("button", { name: "Stage notes.txt" }).disabled,
+        ).toBe(false),
+      );
+    } else cleanup();
+    await act(async () => pending.resolve("Obsolete message\n\nMust not replace the clipboard\n"));
+    await abandoned;
+    expect(writeText.mock.calls).toEqual(next === "copy" ? [[repo.commits[0].id]] : []);
+    if (next === "copy") expect(screen.getByText("Commit SHA copied")).toBeTruthy();
+    if (next === "operation")
+      expect(screen.getByRole("alert").textContent).toContain("new operation failure");
+    expect(screen.queryByText("Commit message copied")).toBeNull();
+  },
+);
+
+it("starts a deferred clipboard write during the click and reports a later message-read failure", async () => {
+  const write = supportDeferredClipboard();
+  const writeText = vi.fn<Clipboard["writeText"]>();
+  vi.spyOn(window, "navigator", "get").mockReturnValue(
+    Object.create(navigator, { clipboard: { value: { write, writeText } } }),
+  );
+  const repo = repository();
+  repo.commits[0].description = "Existing description";
+  const pending = deferred<string>();
+  const read = vi.mocked(git.commitMessage).mockReturnValueOnce(pending.promise);
+  await setup(repo);
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
+  const row = screen.getByRole("button", { name: /^Saved work,/ });
+  fireEvent.contextMenu(row);
+  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Commit message copied")).toBeNull();
+  const content = write.mock.calls[0][0][0].getType("text/plain");
+  const message = "원본 제목\r\n\r\n本文  \r\n\n";
+  await act(async () => pending.resolve(message));
+  const blob = await content;
+  expect(blob.type).toBe("text/plain");
+  const text = await new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.readAsText(blob);
+  });
+  expect(text).toBe(message);
+  expect(screen.getByText("Commit message copied")).toBeTruthy();
+  expect(writeText).not.toHaveBeenCalled();
+
+  read.mockRejectedValueOnce({ key: "gitOutput", detail: "deferred message unavailable" });
+  fireEvent.contextMenu(row);
+  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("deferred message unavailable");
+});
+
+it("handles a message-read rejection even when clipboard permission was denied first", async () => {
+  const write = supportDeferredClipboard().mockRejectedValue(new Error("Permission denied"));
+  vi.spyOn(window, "navigator", "get").mockReturnValue(
+    Object.create(navigator, { clipboard: { value: { write } } }),
+  );
+  const repo = repository();
+  repo.commits[0].description = "Existing description";
+  const pending = deferred<string>();
+  vi.mocked(git.commitMessage).mockReturnValueOnce(pending.promise);
+  await setup(repo);
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  await screen.findByRole("region", { name: "Commit graph" });
+  fireEvent.contextMenu(screen.getByRole("button", { name: /^Saved work,/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Couldn’t copy the commit message.",
+  );
+  await act(async () => pending.reject({ key: "gitOutput", detail: "late read failure" }));
+  expect(screen.getByRole("alert").textContent).toContain("Couldn’t copy the commit message.");
+});
+
 it("shows references in the Labels column and leaves it empty on rows without references", async () => {
   const repo = repository();
   const tip = repo.commits[0];
@@ -760,6 +1340,71 @@ it("shows references in the Labels column and leaves it empty on rows without re
     expect(entry.children[2].textContent).toContain(subject);
   }
 });
+
+it.each(["tag", "branch"] as const)(
+  "keeps the reviewed %s target when it changes during confirmation",
+  async (kind) => {
+    const { repo, action } = await setup();
+    const name = kind === "tag" ? "v1.0" : "feature/sidebar";
+    const label = `Delete ${kind}`;
+    const reviewed = (state: Snapshot): Action =>
+      kind === "tag"
+        ? { kind: "deleteTag", name, objectId: state.tags[0].objectId }
+        : { kind: "deleteBranch", name, tip: state.branches[1].tip };
+    fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), {
+      target: { value: "Uncommitted draft" },
+    });
+    expand(kind === "tag" ? "Tags 1" : "Branch folder feature");
+    const openDelete = () => {
+      fireEvent.contextMenu(
+        screen.getByRole("button", { name: `Show ${name} in the commit graph` }),
+      );
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: `${kind === "tag" ? label : "Delete"} ${name}` }),
+      );
+    };
+    openDelete();
+    const updated = {
+      ...repo,
+      // An annotation-only edit keeps the tag's peeled commit unchanged.
+      tags: [{ ...repo.tags[0], objectId: "c".repeat(40) }],
+      branches: repo.branches.map((branch, index) =>
+        index === 1 ? { ...branch, tip: "c".repeat(40) } : branch,
+      ),
+    };
+    vi.mocked(git.snapshot).mockResolvedValue(updated);
+    await act(async () => {
+      expect(vi.mocked(useRepositoryWatch).mock.lastCall![2]("full")).toBe(true);
+    });
+    action.mockRejectedValueOnce({ key: kind === "tag" ? "staleTag" : "staleBranch" });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: label }));
+    await waitFor(() =>
+      expect(action).toHaveBeenLastCalledWith(
+        repo.path,
+        reviewed(repo),
+        expect.any(String),
+        expect.any(Function),
+      ),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect((await dialog.findByRole("alert")).textContent).toContain(`The ${kind} changed`);
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" }).value).toBe(
+      "Uncommitted draft",
+    );
+    openDelete();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: label }));
+    await waitFor(() =>
+      expect(action).toHaveBeenLastCalledWith(
+        repo.path,
+        reviewed(updated),
+        expect.any(String),
+        expect.any(Function),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+);
 
 it.each(deletions)(
   "offers %s deletion from the selected history commit",

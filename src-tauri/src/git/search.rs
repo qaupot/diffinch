@@ -75,6 +75,10 @@ impl Repo {
             "--no-notes",
             "--no-patch",
             "--decorate=full",
+            // Ref names are searchable data, even when terminal decorations
+            // exclude them. HEAD needs its own pattern alongside refs/*.
+            "--decorate-refs=refs/*",
+            "--decorate-refs=HEAD",
             "-z",
             "--format=%H%x00%h%x00%P%x00%s%x00%an%x00%aI%x00%ae%x00%b%x00%D",
             "--stdin",
@@ -262,6 +266,54 @@ mod tests {
             .search_commits("this title", SearchField::Title, false)
             .unwrap();
         assert_eq!(result.commits[0].commit.id, id);
+    }
+
+    #[test]
+    fn searches_refs_hidden_by_terminal_decoration_preferences_without_changing_work() {
+        let (dir, repo) = repo();
+        let base = commit_file(&repo, "notes.txt", "base\n", "Original");
+        repo.run(["branch", "release/search-only", &base]).unwrap();
+        repo.run(["tag", "release-tag", &base]).unwrap();
+        repo.run(["update-ref", "refs/remotes/origin/search-only", &base])
+            .unwrap();
+        repo.run(["update-ref", "refs/reviews/search-only", &base])
+            .unwrap();
+        repo.run(["checkout", "--detach"]).unwrap();
+        let detached = commit_file(&repo, "notes.txt", "detached\n", "Detached commit");
+        repo.run(["config", "log.decorate", "false"]).unwrap();
+        for pattern in ["refs/*", "HEAD"] {
+            repo.run(["config", "--add", "log.excludeDecoration", pattern])
+                .unwrap();
+        }
+        std::fs::write(dir.path().join("notes.txt"), "staged draft\n").unwrap();
+        repo.run(["add", "--", "notes.txt"]).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "working draft\n").unwrap();
+        let git_dir = repo.git_dir().unwrap();
+        let index = std::fs::read(git_dir.join("index")).unwrap();
+        let config = std::fs::read(git_dir.join("config")).unwrap();
+        let refs = repo.text(["show-ref", "--head"]).unwrap();
+
+        for (query, expected) in [
+            ("refs/heads/release/search-only", &base),
+            ("refs/tags/release-tag", &base),
+            ("refs/remotes/origin/search-only", &base),
+            ("refs/reviews/search-only", &base),
+            ("HEAD", &detached),
+        ] {
+            for field in [SearchField::All, SearchField::Reference] {
+                let result = repo.search_commits(query, field, true).unwrap();
+                assert_eq!(result.commits.len(), 1, "{query}");
+                assert_eq!(&result.commits[0].commit.id, expected);
+                assert!(result.commits[0].references.contains(query));
+            }
+        }
+        assert_eq!(repo.text(["show-ref", "--head"]).unwrap(), refs);
+        assert_eq!(std::fs::read(git_dir.join("index")).unwrap(), index);
+        assert_eq!(std::fs::read(git_dir.join("config")).unwrap(), config);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+            "working draft\n"
+        );
     }
 
     #[test]

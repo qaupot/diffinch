@@ -1,15 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { errorMessage, useTranslation, type LocalizedMessage } from "./i18n";
+import { useState, type FormEvent } from "react";
+import { useTranslation } from "./i18n";
 import type { MessageKey } from "./i18n/messages";
 import { ArrowDown, ArrowUpRight, FolderGit2, RefreshCw } from "./icons";
-import { git, shortcut, type Action, type Snapshot } from "./lib/git";
+import { shortcut, type Action, type Snapshot } from "./lib/git";
 import type {
   RepositoryToolAction,
   RepositoryToolKind,
-  RepositoryToolState,
   Subtree,
   SubtreeOperation,
 } from "./lib/repository-tools";
+import { useRepositoryInspection } from "./useRepositoryInspection";
+import OperationProgress from "./workspace/OperationProgress";
 
 const subtreeLabels = {
   add: "addSubtree",
@@ -44,10 +45,6 @@ export default function RepositoryTools({
   ) => void;
 }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<RepositoryToolState | null>(null);
-  const [error, setError] = useState<LocalizedMessage | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [reload, setReload] = useState(0);
   const [module, setModule] = useState({ url: "", path: "", branch: "" });
   const [tree, setTree] = useState<Subtree>(emptyTree);
   const [operation, setOperation] = useState<SubtreeOperation>("add");
@@ -59,33 +56,23 @@ export default function RepositoryTools({
     ? remote
     : (repo.remotes[0]?.name ?? "");
 
-  useEffect(() => {
-    if (!active || busy || !repo.path) return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    git
-      .repositoryTools(repo.path, kind)
-      .then((state) => {
-        if (!cancelled) setState(state);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setError(errorMessage(error));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, repo.path, active, busy, revision, reload]);
-
-  const disabled = busy || loading || !!error || !!repo.operation;
+  const inspection = useRepositoryInspection(
+    repo.path,
+    { kind: "tools", tool: kind },
+    "loadingRepositoryTools",
+    revision,
+    active && !busy && !!repo.path,
+  );
+  const { data: state, error, pending: loading } = inspection;
+  const available = state?.kind === kind && (state.kind === "submodules" || state.available);
+  const disabled = !active || busy || !inspection.resolved || !available || !!repo.operation;
   const run = (action: RepositoryToolAction) => {
+    if (disabled) return;
     void onAction({ kind: "repositoryTool", action });
   };
   function submitTree(event: FormEvent) {
     event.preventDefault();
+    if (disabled) return;
     const action: RepositoryToolAction = { kind: "subtree", operation, ...tree };
     if (operation === "push") onConfirmPush(action, tree.prefix, tree.remote, tree.branch);
     else run(action);
@@ -126,18 +113,19 @@ export default function RepositoryTools({
         <button
           className="icon-button"
           title={t("refresh", { shortcut: `${shortcut}R` })}
-          disabled={busy || loading}
-          onClick={() => setReload((value) => value + 1)}
+          disabled={!active || busy || loading}
+          onClick={inspection.retry}
         >
           <RefreshCw size={16} />
         </button>
       </div>
+      <OperationProgress activity={inspection.activity} />
       {error && (
         <p className="tool-error" role="alert">
           {t(error.key, error.values)}
         </p>
       )}
-      {loading && (
+      {loading && !state && (
         <p className="muted" role="status">
           {t("working")}
         </p>

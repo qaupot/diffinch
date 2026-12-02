@@ -67,7 +67,7 @@
     "kind": "resolveConflict",
     "id": "tracked:bm90ZXMudHh0",
     "token": "token",
-    "text": "resolved\n"
+    "text": "resolved 한글 😀\r\n"
   },
   {
     "kind": "commit",
@@ -161,6 +161,11 @@
     "remote": false
   },
   {
+    "kind": "switchBranch",
+    "name": "feature/한글�",
+    "remote": false
+  },
+  {
     "kind": "merge",
     "name": "topic",
     "remote": false,
@@ -217,11 +222,13 @@
   },
   {
     "kind": "deleteBranch",
-    "name": "topic"
+    "name": "topic",
+    "tip": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   {
     "kind": "deleteTag",
-    "name": "topic"
+    "name": "topic",
+    "objectId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   {
     "kind": "removeRemote",
@@ -457,11 +464,25 @@
   },
   {
     "kind": "openEditor",
-    "file": "src/main.rs",
+    "target": { "kind": "path", "path": "src/main.rs" },
     "editor": {
       "program": "code",
       "args": ["--reuse-window"]
     }
+  },
+  {
+    "command": "inspect_file",
+    "request": {
+      "kind": "history",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "file": "old�.txt",
+      "limit": 100
+    }
+  },
+  {
+    "kind": "openEditor",
+    "target": { "kind": "change", "id": "tracked:bm90ZXMudHh0" },
+    "editor": { "program": "code", "args": [] }
   },
   {
     "kind": "mergeTool",
@@ -504,10 +525,32 @@
   {
     "command": "inspect_file",
     "request": {
+      "kind": "blame",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "file": "renamed file.txt",
+      "page": 0
+    }
+  },
+  {
+    "command": "inspect_file",
+    "request": {
       "kind": "diff",
       "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "file": "new.txt",
       "previousPath": "old.txt",
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false
+      }
+    }
+  },
+  {
+    "command": "inspect_file",
+    "request": {
+      "kind": "diff",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "file": "renamed image.png",
+      "previousPath": "old image.png",
       "options": {
         "page": 0,
         "ignoreWhitespace": false
@@ -590,5 +633,162 @@
       "promptId": 2,
       "passphrase": null
     }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "sync",
+      "incoming": false,
+      "limit": 100
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "sync",
+      "incoming": true,
+      "limit": 100
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "reflog",
+      "reference": "HEAD",
+      "limit": 100
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "diff",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false
+      }
+    }
+  },
+  {
+    "command": "app_exit",
+    "request": {
+      "kind": "enable"
+    }
+  },
+  {
+    "command": "app_exit",
+    "request": {
+      "kind": "confirm"
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "diff",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "10",
+        "parent": 2
+      }
+    }
+  },
+  {
+    "command": "inspect_file",
+    "request": {
+      "kind": "diff",
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "file": "notes.txt",
+      "previousPath": null,
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "all"
+      }
+    }
+  },
+  {
+    "kind": "hunk",
+    "id": "tracked:bm90ZXMudHh0",
+    "staged": false,
+    "index": 0,
+    "token": "token",
+    "page": 0,
+    "lines": [1],
+    "context": "10"
+  },
+  {
+    "command": "inspect_diff",
+    "request": {
+      "kind": "file",
+      "id": "working:bm90ZXMudHh0",
+      "staged": false,
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "all"
+      }
+    }
+  },
+  {
+    "command": "inspect_diff",
+    "request": {
+      "kind": "changes",
+      "staged": true,
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "all"
+      }
+    }
+  },
+  {
+    "command": "inspect_diff",
+    "request": {
+      "kind": "commit",
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "all",
+        "parent": 2
+      }
+    }
+  },
+  {
+    "command": "inspect_diff",
+    "request": {
+      "kind": "comparison",
+      "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "id": "comparison:bm90ZXMudHh0",
+      "options": {
+        "page": 0,
+        "ignoreWhitespace": false,
+        "context": "all"
+      }
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": {
+      "kind": "comparison",
+      "base": "main",
+      "target": "HEAD",
+      "fromMergeBase": true
+    }
+  },
+  {
+    "command": "inspect_repository",
+    "request": { "kind": "tools", "tool": "submodules" }
+  },
+  {
+    "command": "inspect_repository",
+    "request": { "kind": "tools", "tool": "subtrees" }
+  },
+  {
+    "command": "inspect_repository",
+    "request": { "kind": "tools", "tool": "lfs" }
   }
 ]

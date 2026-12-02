@@ -69,6 +69,36 @@ it.each([false, true])("uses the platform modifier and honors consumed keys (mac
   expect(props.onCommit).toHaveBeenCalledOnce();
 });
 
+it.each([false, true])("ignores shortcuts and Escape while composing text (mac: %s)", (mac) => {
+  platform.mac = mac;
+  const { props } = setup();
+  for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["Enter", "Escape", "o", "r", "f", ","])
+      expect(press(key, composition).defaultPrevented).toBe(false);
+  }
+  for (const callback of [
+    props.onCommit,
+    props.onDismiss,
+    props.onOpen,
+    props.onRefresh,
+    props.onFilterFiles,
+    props.onSettings,
+  ])
+    expect(callback).not.toHaveBeenCalled();
+  press("Enter");
+  expect(props.onCommit).toHaveBeenCalledOnce();
+});
+
+it("lets a focused control consume Escape without dismissing workspace feedback", () => {
+  const { props } = setup();
+  const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+  event.preventDefault();
+  fireEvent(window, event);
+  expect(props.onDismiss).not.toHaveBeenCalled();
+  press("Escape");
+  expect(props.onDismiss).toHaveBeenCalledOnce();
+});
+
 it("uses current callbacks and detaches shortcuts when inactive or unmounted", () => {
   const { props, rerender, unmount } = setup();
   const onCommit = vi.fn();
@@ -141,4 +171,66 @@ it("routes Find to the current view and keeps commit shortcuts in Changes", () =
   expect(props.onSettings).toHaveBeenCalledOnce();
   press("r");
   expect(props.onRefresh).toHaveBeenCalledOnce();
+});
+
+it.each(
+  ([false, true] as const).flatMap((mac) =>
+    (
+      ["activity", "conflictDrafts", "compare", "syncPreview", "reflog", "fileHistory"] as const
+    ).map((view) => ({
+      mac,
+      view,
+    })),
+  ),
+)("focuses the $view filter without leaving the view (mac: $mac)", ({ mac, view }) => {
+  platform.mac = mac;
+  render(<input type="search" defaultValue="retained query" />);
+  const input = screen.getByRole<HTMLInputElement>("searchbox");
+  const { props, rerender } = setup({ view, searchInput: { current: input } });
+  const select = vi.spyOn(input, "select");
+  for (const options of [
+    { ctrlKey: mac, metaKey: !mac },
+    { altKey: true },
+    { isComposing: true },
+    { keyCode: 229 },
+  ])
+    expect(press("f", options).defaultPrevented).toBe(false);
+  const consumed = new KeyboardEvent("keydown", {
+    key: "f",
+    ctrlKey: !mac,
+    metaKey: mac,
+    cancelable: true,
+  });
+  consumed.preventDefault();
+  fireEvent(window, consumed);
+  rerender({ ...props, active: false });
+  expect(press("f").defaultPrevented).toBe(false);
+  rerender({ ...props, modalOpen: true });
+  expect(press("f").defaultPrevented).toBe(false);
+  rerender(props);
+  const dialog = render(<dialog open>Confirmation</dialog>);
+  expect(press("f").defaultPrevented).toBe(false);
+  dialog.unmount();
+  expect(select).not.toHaveBeenCalled();
+  expect(props.onFind).not.toHaveBeenCalled();
+
+  expect(press("f").defaultPrevented).toBe(true);
+  expect(document.activeElement === input).toBe(true);
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+  expect(input.value).toBe("retained query");
+  expect(select).toHaveBeenCalledOnce();
+  expect(props.onFind).not.toHaveBeenCalled();
+  expect(props.onFilterFiles).not.toHaveBeenCalled();
+  press("Enter");
+  expect(props.onCommit).not.toHaveBeenCalled();
+  press("f", { shiftKey: true });
+  expect(props.onFind).toHaveBeenCalledOnce();
+});
+
+it("keeps an unfinished comparison open when its file filter is not available yet", () => {
+  const { props } = setup({ view: "compare", searchInput: { current: null } });
+  expect(press("f").defaultPrevented).toBe(true);
+  expect(props.onFind).not.toHaveBeenCalled();
+  expect(props.onFilterFiles).not.toHaveBeenCalled();
 });

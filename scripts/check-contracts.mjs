@@ -28,15 +28,21 @@ try {
   );
   const responses = JSON.parse(readFileSync(output, "utf8"));
   const requests = JSON.parse(readFileSync(join(root, "tests/contracts/actions.json"), "utf8"));
+  const exitRequests = requests.filter(({ command }) => command === "app_exit");
   const actions = requests.filter(({ command }) => command === undefined);
   const accountRequests = requests.filter(({ command }) => command === "credential_account");
+  const repositoryInspections = requests.filter(({ command }) => command === "inspect_repository");
+  const diffInspections = requests.filter(({ command }) => command === "inspect_diff");
   const inspections = requests.filter(({ command }) => command === "inspect_file");
   const operations = requests.filter(({ command }) => command === "git_action");
   const searches = requests.filter(({ command }) => command === "search_commits");
   const signingResponses = requests.filter(({ command }) => command === "answer_signing_prompt");
   const pages = requests.filter(({ command }) => command === "history_page");
   if (
-    signingResponses.length +
+    diffInspections.length +
+      exitRequests.length +
+      repositoryInspections.length +
+      signingResponses.length +
       searches.length +
       pages.length +
       actions.length +
@@ -56,8 +62,14 @@ try {
   const source = `
     import type * as Git from "./src/lib/git-types";
     import type * as Tools from "./src/lib/repository-tools";
+    const exitRequests = ${JSON.stringify(exitRequests.map(({ request }) => request))} satisfies Git.ExitRequest[];
+    const exitKinds = ${JSON.stringify(Object.fromEntries(exitRequests.map(({ request }) => [request.kind, true])))} satisfies Record<Git.ExitRequest["kind"], true>;
     const actions = ${JSON.stringify(actions)} satisfies Git.Action[];
     const accountRequests = ${JSON.stringify(accountRequests.map(({ request }) => request))} satisfies Git.CredentialAccountRequest[];
+    const repositoryInspections = ${JSON.stringify(repositoryInspections.map(({ request }) => request))} satisfies Git.RepositoryInspectionRequest[];
+    const repositoryInspectionKinds = ${JSON.stringify(Object.fromEntries(repositoryInspections.map(({ request }) => [request.kind, true])))} satisfies Record<Git.RepositoryInspectionRequest["kind"], true>;
+    const diffInspections = ${JSON.stringify(diffInspections.map(({ request }) => request))} satisfies Git.DiffRequest[];
+    const diffKinds = ${JSON.stringify(Object.fromEntries(diffInspections.map(({ request }) => [request.kind, true])))} satisfies Record<Git.DiffRequest["kind"], true>;
     const inspections = ${JSON.stringify(inspections.map(({ request }) => request))} satisfies Git.FileInspectionRequest[];
     const inspectionKinds = ${JSON.stringify(Object.fromEntries(inspections.map(({ request }) => [request.kind, true])))} satisfies Record<Git.FileInspectionRequest["kind"], true>;
     const searches = ${JSON.stringify(searches.map(({ request }) => request))} satisfies Git.CommitSearchRequest[];

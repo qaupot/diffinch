@@ -15,6 +15,8 @@ vi.mock("../lib/git", async (original) => ({
   ...(await original<typeof import("../lib/git")>()),
   inAppSigning: true,
   git: {
+    chooseFolder: vi.fn(),
+    init: vi.fn(),
     action: vi.fn(),
     snapshot: vi.fn(),
     workingState: vi.fn(),
@@ -29,6 +31,8 @@ vi.mock("../lib/git", async (original) => ({
 }));
 
 beforeEach(() => {
+  vi.mocked(git.chooseFolder).mockReset().mockResolvedValue(null);
+  vi.mocked(git.init).mockReset().mockResolvedValue(snapshot());
   vi.mocked(git.action).mockReset();
   vi.mocked(git.answerSigningPrompt).mockReset().mockResolvedValue(undefined);
   vi.mocked(git.cancelTransfer).mockClear();
@@ -38,7 +42,8 @@ beforeEach(() => {
 });
 
 function setup(initial: Snapshot = snapshot()) {
-  return renderHook(
+  const acceptRepo = vi.fn();
+  const hook = renderHook(
     ({ tab, active }) => {
       const [notice, setNotice] = useState<WorkspaceNotice | null>(null);
       const activity = useGitActivity(false, setNotice);
@@ -58,7 +63,7 @@ function setup(initial: Snapshot = snapshot()) {
         dialogs,
         draft,
         restoring: false,
-        acceptRepo: vi.fn(),
+        acceptRepo,
         forgetWorktree: vi.fn(),
         closeMenu: vi.fn(),
         onConflict: vi.fn(),
@@ -68,7 +73,75 @@ function setup(initial: Snapshot = snapshot()) {
     },
     { initialProps: { tab: { snapshot: initial }, active: false } },
   );
+  return { ...hook, acceptRepo };
 }
+
+it.each(["open", "init"] as const)(
+  "does not start %s after its folder picker returns to a closed workspace",
+  async (kind) => {
+    const pending = deferred<string | null>();
+    vi.mocked(git.chooseFolder).mockReturnValue(pending.promise);
+    const { result, unmount, acceptRepo } = setup();
+    vi.mocked(git.snapshot).mockClear();
+    let opening!: Promise<void>;
+    await act(async () => {
+      opening = result.current.operations.openRepo(kind);
+    });
+    expect(git.chooseFolder).toHaveBeenCalledOnce();
+    unmount();
+    await act(async () => {
+      pending.resolve("/new-repository");
+      await opening;
+    });
+    expect(git.init).not.toHaveBeenCalled();
+    expect(git.snapshot).not.toHaveBeenCalled();
+    expect(acceptRepo).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["open", "init"] as const)(
+  "ignores a completed %s result after its source workspace closes",
+  async (kind) => {
+    const pending = deferred<Snapshot>();
+    vi.mocked(kind === "open" ? git.snapshot : git.init).mockReturnValue(pending.promise);
+    const { result, unmount, acceptRepo } = setup();
+    let opening!: Promise<void>;
+    await act(async () => {
+      opening = result.current.operations.openRepo(kind, "/new-repository");
+    });
+    unmount();
+    await act(async () => {
+      pending.resolve(snapshot("/new-repository"));
+      await opening;
+    });
+    expect(acceptRepo).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["success", "failure"])(
+  "ignores an old opener %s after the workspace changes repositories and returns",
+  async (outcome) => {
+    const pending = deferred<Snapshot>();
+    vi.mocked(git.snapshot).mockReturnValue(pending.promise);
+    const initial = snapshot();
+    const { result, acceptRepo } = setup(initial);
+    let opening!: Promise<void>;
+    await act(async () => {
+      opening = result.current.operations.openRepo("open", "/new-repository");
+    });
+    act(() => result.current.repository.setRepo(snapshot("/another-repository")));
+    act(() => result.current.repository.setRepo(initial));
+    await act(async () => {
+      if (outcome === "success") pending.resolve(snapshot("/new-repository"));
+      else pending.reject({ key: "gitOutput", detail: "Obsolete opening error" });
+      await opening;
+    });
+    expect(acceptRepo).not.toHaveBeenCalled();
+    expect(result.current.notice).toBeNull();
+    expect(result.current.activity.busy).toBe(false);
+    expect(result.current.activity.inFlight.current).toBe(false);
+  },
+);
 
 const commit: Action = {
   kind: "commit",
@@ -77,6 +150,44 @@ const commit: Action = {
   sign: false,
   amend: null,
 };
+
+it.each(["open", "init"] as const)(
+  "retries a current %s after cancellation or failure and completes in a background workspace",
+  async (kind) => {
+    const initial = snapshot();
+    const { result, acceptRepo } = setup(initial);
+    await act(() => result.current.operations.openRepo(kind));
+    expect(acceptRepo).not.toHaveBeenCalled();
+    expect(result.current.activity.busy).toBe(false);
+    vi.mocked(git.chooseFolder).mockRejectedValueOnce({
+      key: "gitOutput",
+      detail: "Current folder error",
+    });
+    await act(() => result.current.operations.openRepo(kind));
+    expect(result.current.notice?.message).toMatchObject({
+      values: { detail: "Current folder error" },
+    });
+    expect(result.current.activity.inFlight.current).toBe(false);
+    const pending = deferred<string | null>();
+    const opened = snapshot("/new-repository");
+    vi.mocked(git.chooseFolder).mockReturnValue(pending.promise);
+    vi.mocked(kind === "open" ? git.snapshot : git.init).mockResolvedValue(opened);
+    let opening!: Promise<void>;
+    await act(async () => {
+      opening = result.current.operations.openRepo(kind);
+    });
+    expect(result.current.notice).toBeNull();
+    // A normal refresh of the same repository does not cancel the request.
+    act(() => result.current.repository.setRepo({ ...initial }));
+    await act(async () => {
+      pending.resolve(opened.path);
+      await opening;
+    });
+    expect(acceptRepo).toHaveBeenCalledExactlyOnceWith(opened, undefined, initial.path);
+    expect(result.current.activity.busy).toBe(false);
+    expect(result.current.activity.inFlight.current).toBe(false);
+  },
+);
 
 it.each<Action>([
   { kind: "stage", id: "x" },
@@ -115,6 +226,66 @@ it("reloads history after staging if HEAD moved externally", async () => {
   expect(git.snapshot).toHaveBeenCalledOnce();
   expect(result.current.repository.repo).toBe(moved);
 });
+
+it.each(["remaining", "empty", "changed selection"] as const)(
+  "reconciles the changes selection after updating branch visibility (%s)",
+  async (state) => {
+    const initial = snapshot();
+    initial.status.files = [fileChange("a"), fileChange("b"), fileChange("c")];
+    const next = {
+      ...initial,
+      status: { ...initial.status, files: state === "empty" ? [] : initial.status.files.slice(1) },
+    };
+    const refresh = deferred<Snapshot>();
+    vi.mocked(git.snapshot).mockReturnValueOnce(refresh.promise);
+    const { result } = setup(initial);
+    act(() => {
+      result.current.draft.setSummary("Keep this summary");
+      result.current.draft.setDescription("Keep this body");
+      result.current.repository.setSelection({
+        kind: "file",
+        id: "a",
+        staged: false,
+        ids: new Set(["a", "b"]),
+        anchor: "a",
+      });
+    });
+    let updating: Promise<unknown>;
+    act(() => {
+      updating = result.current.repository.updateBranchVisibility(["refs/heads/topic"]);
+    });
+    if (state === "changed selection")
+      act(() =>
+        result.current.repository.setSelection({
+          kind: "file",
+          id: "c",
+          staged: false,
+          ids: new Set(["b", "c"]),
+          anchor: "c",
+        }),
+      );
+    await act(async () => {
+      refresh.resolve(next);
+      await updating;
+    });
+    expect(result.current.repository.repo).toBe(next);
+    expect(result.current.repository.workspaceSelection).toEqual(
+      state === "empty"
+        ? null
+        : {
+            kind: "file",
+            id: state === "changed selection" ? "c" : "b",
+            staged: false,
+            ids: new Set(state === "changed selection" ? ["b", "c"] : ["b"]),
+            anchor: state === "changed selection" ? "c" : "b",
+          },
+    );
+    expect(result.current.repository.view).toBe("changes");
+    expect(result.current.draft.summary).toBe("Keep this summary");
+    expect(result.current.draft.description).toBe("Keep this body");
+    expect(git.action).not.toHaveBeenCalled();
+  },
+);
 
 it("appends an older page without refreshing metadata or replacing loaded commits", async () => {
   const initial = snapshot();
@@ -180,7 +351,7 @@ it("refreshes the reopened tab when an earlier working-state read finishes after
   const reopened = {
     ...initial,
     name: "reopened",
-    tags: [{ name: "new-tag", tip: initial.status.head! }],
+    tags: [{ name: "new-tag", tip: initial.status.head!, objectId: initial.status.head! }],
   };
   const oldRead = deferred<Snapshot>();
   vi.mocked(git.workingState)

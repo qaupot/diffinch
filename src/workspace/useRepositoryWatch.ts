@@ -5,10 +5,11 @@ export function useRepositoryWatch(
   active: boolean,
   path: string,
   onRefresh: (scope: RefreshScope) => boolean,
+  watchInactive = false,
 ) {
   const refresh = useEffectEvent(onRefresh);
   useEffect(() => {
-    if (!active || !path) return;
+    if ((!active && !watchInactive) || !path) return;
     const id = crypto.randomUUID();
     let stopped = false;
     let watching = false;
@@ -55,5 +56,5 @@ export function useRepositoryWatch(
       window.clearTimeout(timer);
       window.clearInterval(poll);
     };
-  }, [active, path]);
+  }, [active, path, watchInactive]);
 }

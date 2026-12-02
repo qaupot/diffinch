@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "./i18n";
+import { isComposing } from "./lib/keyboard";
 import { preferences } from "./lib/preferences";
 
 const columns = ["graphColumn", "labelsColumn", "commit", "author", "dateTime"] as const;
@@ -109,6 +110,14 @@ export default function HistoryTable({
     }
   }
   function keyDown(event: KeyboardEvent<HTMLDivElement>, index: number) {
+    if (
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      isComposing(event.nativeEvent)
+    )
+      return;
     const step = event.shiftKey ? 40 : 10;
     const deltas: Record<string, number> = {
       ArrowLeft: -step,

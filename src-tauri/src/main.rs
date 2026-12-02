@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod exit_guard;
 mod git;
 mod preferences;
 mod signing_prompts;
@@ -8,9 +9,9 @@ use git::{CredentialAccount, CredentialAccountRequest, CredentialTarget, Credent
 use git::{ToolKind, ToolState};
 
 use git::{
-    AuthorPlan, Cancellation, CommitSearch, CommitSearchRequest, Comparison, Conflict, Diff,
-    DiffOptions, DiscardPlan, GitError, HistoryPage, HistoryPageRequest, RebasePlan, RemoteRefKind,
-    RemoteRefs, Repo, Result as CommandResult, Snapshot, Transfer, WorkingState,
+    AuthorPlan, Cancellation, CommitSearch, CommitSearchRequest, Conflict, Diff, DiscardPlan,
+    GitError, HistoryPage, HistoryPageRequest, RebasePlan, RemoteRefKind, RemoteRefs, Repo,
+    Result as CommandResult, Snapshot, Transfer, WorkingState,
 };
 use std::{
     collections::HashMap,
@@ -316,70 +317,18 @@ fn cancel_transfer(transfers: State<'_, Transfers>, id: String) -> CommandResult
 }
 
 #[tauri::command]
-async fn file_diff(
+async fn inspect_diff(
     app: AppHandle,
     path: String,
+    request: git::DiffRequest,
     id: String,
-    staged: bool,
-    options: Option<DiffOptions>,
+    progress: Channel<u8>,
 ) -> CommandResult<Diff> {
-    repo_worker(app, path, move |repo| {
-        repo.file_diff(&id, staged, options.unwrap_or_default())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn changes_diff(
-    app: AppHandle,
-    path: String,
-    staged: bool,
-    options: Option<DiffOptions>,
-) -> CommandResult<Diff> {
-    repo_worker(app, path, move |repo| {
-        repo.working_diff(staged, options.unwrap_or_default())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn commit_diff(
-    app: AppHandle,
-    path: String,
-    id: String,
-    options: Option<DiffOptions>,
-) -> CommandResult<Diff> {
-    repo_worker(app, path, move |repo| {
-        repo.history_diff(&id, options.unwrap_or_default())
-    })
-    .await
-}
-
-#[tauri::command]
-async fn compare(
-    app: AppHandle,
-    path: String,
-    base: String,
-    target: String,
-    from_merge_base: bool,
-) -> CommandResult<Comparison> {
-    repo_worker(app, path, move |repo| {
-        repo.compare(&base, &target, from_merge_base)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn compare_file(
-    app: AppHandle,
-    path: String,
-    base: String,
-    target: String,
-    id: String,
-    options: DiffOptions,
-) -> CommandResult<Diff> {
-    repo_worker(app, path, move |repo| {
-        repo.compare_file(&base, &target, &id, options)
+    with_transfer(&app, id, progress, async |cancelled, progress| {
+        controlled_repo_worker(app.clone(), path, cancelled, progress, move |repo| {
+            repo.inspect_diff(request)
+        })
+        .await
     })
     .await
 }
@@ -472,6 +421,23 @@ async fn inspect_file(
 }
 
 #[tauri::command]
+async fn inspect_repository(
+    app: AppHandle,
+    path: String,
+    request: git::RepositoryInspectionRequest,
+    id: String,
+    progress: Channel<u8>,
+) -> CommandResult<git::RepositoryInspectionResult> {
+    with_transfer(&app, id, progress, async |cancelled, progress| {
+        controlled_repo_worker(app.clone(), path, cancelled, progress, move |repo| {
+            repo.inspect_repository(request)
+        })
+        .await
+    })
+    .await
+}
+
+#[tauri::command]
 async fn git_action(
     app: AppHandle,
     path: String,
@@ -536,6 +502,7 @@ async fn repository_tools(
 
 fn main() {
     tauri::Builder::default()
+        .manage(exit_guard::ExitGuard::default())
         .manage(GitGates::default())
         .manage(Transfers::default())
         .manage(signing_prompts::Sessions::default())
@@ -581,6 +548,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            exit_guard::app_exit,
             choose_folder,
             snapshot,
             search_commits,
@@ -589,9 +557,7 @@ fn main() {
             clone_repository,
             fetch_repository,
             cancel_transfer,
-            file_diff,
-            changes_diff,
-            commit_diff,
+            inspect_diff,
             commit_message,
             rebase_plan,
             author_plan,
@@ -602,17 +568,32 @@ fn main() {
             git_action,
             answer_signing_prompt,
             inspect_file,
+            inspect_repository,
             repository_tools,
             working_state,
-            compare,
-            compare_file,
             conflict,
             discard_plan,
             watch::watch_repository,
             watch::unwatch_repository
         ])
-        .run(tauri::generate_context!())
-        .expect("Diffinch could not launch");
+        .on_window_event(|window, event| {
+            if window.label() == "main" && window.state::<exit_guard::ExitGuard>().intercept() {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    exit_guard::request_exit(window.app_handle());
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("Diffinch could not launch")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if app.state::<exit_guard::ExitGuard>().intercept() {
+                    api.prevent_exit();
+                    exit_guard::request_exit(app);
+                }
+            }
+        });
 }
 
 #[cfg(test)]

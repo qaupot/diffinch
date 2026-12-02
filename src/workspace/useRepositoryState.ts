@@ -22,6 +22,7 @@ export function useRepositoryState({
   pauseRefresh,
   activity,
   setNotice,
+  onChangeCount,
 }: {
   tab: RepositoryTab;
   active: boolean;
@@ -29,6 +30,7 @@ export function useRepositoryState({
   pauseRefresh: boolean;
   activity: GitActivity;
   setNotice: (notice: WorkspaceNotice | null) => void;
+  onChangeCount?: (tab: RepositoryTab, count: number | null) => void;
 }) {
   const { inFlight, setBusy } = activity;
   const [repo, setRepo] = useState(tab.snapshot);
@@ -70,6 +72,11 @@ export function useRepositoryState({
       openedTab.current = null;
     };
   }, [tab]);
+
+  useLayoutEffect(() => {
+    onChangeCount?.(tab, repo.status.files.length);
+  }, [onChangeCount, tab, repo.status.files.length]);
+  useLayoutEffect(() => () => onChangeCount?.(tab, null), [onChangeCount, tab]);
 
   useEffect(() => {
     if (view === "history")
@@ -136,11 +143,16 @@ export function useRepositoryState({
     [repo.path, loadSnapshot, hiddenBranches, inFlight, setBusy, setNotice],
   );
 
-  useRepositoryWatch(active, repo.path, (scope) => {
-    if (inFlight.current || pauseRefresh) return false;
-    void refresh(true, scope);
-    return true;
-  });
+  useRepositoryWatch(
+    active,
+    repo.path,
+    (scope) => {
+      if (inFlight.current || pauseRefresh) return false;
+      void refresh(true, active ? scope : "working");
+      return true;
+    },
+    onChangeCount !== undefined,
+  );
   async function extendHistory(depth: number, base = repo, target?: string) {
     if (!repo.path || inFlight.current) return null;
     inFlight.current = true;
@@ -209,8 +221,15 @@ export function useRepositoryState({
       setHiddenBranches(hidden);
       saveHiddenBranches(repo.path, hidden);
       const displayed = visibleHistory(snapshot, hidden);
-      if (viewRef.current === "history")
-        setSelection((current) => chooseSelection(displayed, "history", current));
+      // The snapshot can also add or remove working changes while branch
+      // visibility is loading. Reconcile the latest selection in every view.
+      setSelection((current) =>
+        chooseSelection(
+          viewRef.current === "history" ? displayed : snapshot,
+          viewRef.current,
+          current,
+        ),
+      );
       return { snapshot, hidden };
     } catch (error) {
       if (openedTab.current === tab) setNotice({ message: errorMessage(error), error: true });

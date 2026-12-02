@@ -151,7 +151,13 @@ export default function PopupMenu({
         hidden={!nativePopover && !open}
         className={`dropdown popup-menu ${panelClassName}`}
         data-anchored={(nativePopover && nativeAnchor) || undefined}
-        onToggle={(event) => onOpenChange(event.newState === "open")}
+        onToggle={(event) => {
+          if (!nativePopover || event.target !== event.currentTarget) return;
+          // Native toggle notifications are queued. A previous menu's close
+          // must not clear the shared state after another menu has opened.
+          const next = event.currentTarget.matches(":popover-open");
+          if (next !== open) onOpenChange(next);
+        }}
         onClickCapture={(event) => {
           if ((event.target as Element).closest("button:not(:disabled)")) close(true);
         }}

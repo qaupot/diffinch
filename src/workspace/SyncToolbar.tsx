@@ -15,6 +15,7 @@ export default function SyncToolbar({
   openFind,
   findFiles,
   action,
+  onPreview,
   submitPush,
   submitForcePush,
   dialogs,
@@ -26,6 +27,7 @@ export default function SyncToolbar({
   openFind: () => void;
   findFiles: () => void;
   action: (action: Action) => Promise<void>;
+  onPreview: (incoming: boolean) => void;
   submitPush: () => void;
   submitForcePush: () => void;
   dialogs: Pick<WorkspaceDialogs, "ask" | "showModal">;
@@ -60,8 +62,17 @@ export default function SyncToolbar({
       >
         <ArrowDown size={16} />
         <span>{t("pull")}</span>
-        {repo.status.behind > 0 && <small>{repo.status.behind}</small>}
       </button>
+      {repo.status.upstream && (
+        <button
+          className="sync-count"
+          title={t("incomingCommits", { count: repo.status.behind })}
+          aria-label={t("incomingCommits", { count: repo.status.behind })}
+          onClick={() => onPreview(true)}
+        >
+          {repo.status.behind}
+        </button>
+      )}
       <button
         className="toolbar-button push"
         disabled={busy || !branch || !repo.status.head || !!repo.operation}
@@ -70,8 +81,17 @@ export default function SyncToolbar({
       >
         <ArrowUp size={16} />
         <span>{repo.status.upstream ? t("push") : t("publish")}</span>
-        {repo.status.ahead > 0 && <small>{repo.status.ahead}</small>}
       </button>
+      {repo.status.upstream && (
+        <button
+          className="sync-count"
+          title={t("outgoingCommits", { count: repo.status.ahead })}
+          aria-label={t("outgoingCommits", { count: repo.status.ahead })}
+          onClick={() => onPreview(false)}
+        >
+          {repo.status.ahead}
+        </button>
+      )}
       <PopupMenu
         open={menu === "git"}
         onOpenChange={(open) => setMenu(open ? "git" : null)}

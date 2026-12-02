@@ -1,4 +1,12 @@
-import { useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+} from "react";
 import { errorMessage, useTranslation, type LocalizedMessage } from "../i18n";
 import type { MessageKey } from "../i18n/messages";
 import { branchRef } from "../lib/branches";
@@ -28,7 +36,7 @@ export default function ActionDialog({
   setValues: Dispatch<SetStateAction<Values>>;
   confirm: Confirm | null;
   error: LocalizedMessage | null;
-  onError: (error: LocalizedMessage) => void;
+  onError: (error: LocalizedMessage | null) => void;
   onClose: () => void;
   onSubmit: (action: Action) => void;
   onClone: (request: CloneRequest) => void;
@@ -40,12 +48,32 @@ export default function ActionDialog({
     branches: repo.branches.filter((item) => !item.current),
   }));
   const rebaseTargets = rebaseContext.branches;
-  async function pickCloneFolder() {
+  const pickerVisit = useMemo(() => ({ path: repo.path, modal, busy }), [repo.path, modal, busy]);
+  const picker = useRef<object | null>(null);
+  const [pendingPicker, setPendingPicker] = useState<object | null>(null);
+  const pickingFolder = pendingPicker === pickerVisit;
+  useLayoutEffect(
+    () => () => {
+      picker.current = null;
+    },
+    [pickerVisit],
+  );
+  async function pickDestinationFolder() {
+    if (busy || picker.current === pickerVisit) return;
+    picker.current = pickerVisit;
+    setPendingPicker(pickerVisit);
+    onError(null);
     try {
       const path = await git.chooseFolder(t("destinationFolder"));
-      if (path) setValues((previous) => ({ ...previous, parent: path }));
+      if (picker.current === pickerVisit && path)
+        setValues((previous) => ({ ...previous, parent: path }));
     } catch (error) {
-      onError(errorMessage(error));
+      if (picker.current === pickerVisit) onError(errorMessage(error));
+    } finally {
+      if (picker.current === pickerVisit) {
+        picker.current = null;
+        setPendingPicker(null);
+      }
     }
   }
 
@@ -59,7 +87,7 @@ export default function ActionDialog({
 
   function submitModal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || picker.current === pickerVisit) return;
     if (modal === "clone") {
       if (!val("parent")) {
         onError({ key: "destinationRequired" });
@@ -174,8 +202,8 @@ export default function ActionDialog({
                 <button
                   type="button"
                   className="plain-button"
-                  disabled={busy}
-                  onClick={pickCloneFolder}
+                  disabled={busy || pickingFolder}
+                  onClick={pickDestinationFolder}
                 >
                   {t("choose")}
                 </button>
@@ -287,8 +315,8 @@ export default function ActionDialog({
                 <button
                   type="button"
                   className="plain-button"
-                  disabled={busy}
-                  onClick={pickCloneFolder}
+                  disabled={busy || pickingFolder}
+                  onClick={pickDestinationFolder}
                 >
                   {t("choose")}
                 </button>
@@ -461,7 +489,7 @@ export default function ActionDialog({
           <button
             type="submit"
             className={`primary-button ${modal === "confirm" && confirm?.destructive ? "danger" : ""}`}
-            disabled={busy}
+            disabled={busy || pickingFolder}
           >
             {t(busy ? "working" : modalLabel)}
           </button>

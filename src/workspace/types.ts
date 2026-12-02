@@ -3,6 +3,10 @@ import type { MessageKey } from "../i18n/messages";
 import type { Action, Selection, Snapshot } from "../lib/git";
 
 export type View =
+  | "conflictDrafts"
+  | "syncPreview"
+  | "reflog"
+  | "activity"
   | "fileHistory"
   | "submodules"
   | "subtrees"

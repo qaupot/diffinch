@@ -1,3 +1,4 @@
+import { reviewMessages } from "./review";
 import { aboutMessages } from "./about";
 import { fileToolMessages } from "./file-tools";
 import { credentialMessages } from "./credentials";
@@ -8,6 +9,7 @@ export type Locale = keyof typeof languages;
 
 // Translations are ordered English, Korean, Japanese.
 export const messages = {
+  ...reviewMessages,
   ...fileToolMessages,
   preferencesLoadFailed: [
     "Saved settings could not be loaded. Changes to settings will last only until you close Diffinch.",
@@ -22,6 +24,7 @@ export const messages = {
   ...repositoryToolMessages,
   ...credentialMessages,
   ...aboutMessages,
+  dateUnavailable: ["Date unavailable", "날짜 정보 없음", "日時不明"],
   worktrees: ["Worktrees", "워크트리", "ワークツリー"],
   createWorktree: ["Create worktree", "워크트리 만들기", "ワークツリーを作成"],
   openWorktree: ["Open", "열기", "開く"],
@@ -100,6 +103,22 @@ export const messages = {
   compareTarget: ["Target", "비교 대상", "比較対象"],
   compareMergeBase: ["Use common ancestor", "공통 조상 사용", "共通祖先から比較"],
   comparisonFiles: ["Files in comparison", "비교 파일", "比較対象ファイル"],
+  filterComparisonFiles: ["Filter comparison files", "비교 파일 필터링", "比較ファイルを絞り込む"],
+  copyComparisonPaths: [
+    "Copy file paths ({count})",
+    "파일 경로 복사 ({count})",
+    "ファイルのパスをコピー（{count}）",
+  ],
+  comparisonFileCount: [
+    "Files: {count} of {total}",
+    "파일 {total}개 중 {count}개",
+    "全 {total} ファイル中 {count} 件",
+  ],
+  emptyComparison: [
+    "No changed files between these revisions.",
+    "두 리비전 사이에 변경된 파일이 없습니다.",
+    "このリビジョン間に変更されたファイルはありません。",
+  ],
   binaryFile: ["Binary", "바이너리", "バイナリ"],
   fileView: ["File view", "파일 보기", "ファイル表示"],
   textDiff: ["Text diff", "텍스트 차이", "テキスト差分"],
@@ -117,6 +136,10 @@ export const messages = {
   imageScale: ["Image size", "이미지 크기", "画像サイズ"],
   imageFit: ["Fit", "맞춤", "全体表示"],
   imageActualSize: ["100%", "100%", "100%"],
+  imageBackground: ["Image background", "이미지 배경", "画像の背景"],
+  imageCheckerboard: ["Checkerboard", "체크무늬", "チェック柄"],
+  imageLightBackground: ["Light", "밝게", "明るい"],
+  imageDarkBackground: ["Dark", "어둡게", "暗い"],
   imageBytes: ["{count} bytes", "{count}바이트", "{count} バイト"],
   imageTooLarge: [
     "Image exceeds the 10 MiB preview limit.",
@@ -146,19 +169,31 @@ export const messages = {
   wordDiff: ["Word changes", "단어 변경", "単語の差分"],
   ignoreWhitespace: ["Ignore whitespace", "공백 무시", "空白を無視"],
   searchDiff: ["Find in diff", "차이에서 찾기", "差分内を検索"],
+  diffMatchCase: [
+    "Match case in diff",
+    "차이 검색 대소문자 구분",
+    "差分検索で大文字・小文字を区別",
+  ],
+  diffContents: ["Diff contents", "차이 내용", "差分の内容"],
   matchingLines: ["{count} matching lines", "일치하는 줄 {count}개", "{count} 行が一致"],
   previousDiffMatch: ["Previous match", "이전 일치 항목", "前の一致"],
   nextDiffMatch: ["Next match", "다음 일치 항목", "次の一致"],
-  selectDiffLine: [
-    "Select changed line {line}",
-    "변경된 {line}번째 줄 선택",
-    "変更行 {line} を選択",
+  selectAddedDiffLine: [
+    "Select added line {line}",
+    "추가된 {line}번째 줄 선택",
+    "追加された {line} 行目を選択",
+  ],
+  selectDeletedDiffLine: [
+    "Select deleted line {line}",
+    "삭제된 {line}번째 줄 선택",
+    "削除された {line} 行目を選択",
   ],
   stageLines: [
     "Stage {count} selected",
     "선택한 {count}줄 스테이징",
     "選択した {count} 行をステージ",
   ],
+  clearDiffLineSelection: ["Clear line selection", "줄 선택 해제", "行の選択を解除"],
   unstageLines: [
     "Unstage {count} selected",
     "선택한 {count}줄 스테이징 해제",
@@ -183,6 +218,12 @@ export const messages = {
   conflictSection: ["Conflict {count}", "충돌 {count}", "競合 {count}"],
   acceptCurrent: ["Accept current", "현재 변경 적용", "現在の変更を採用"],
   acceptIncoming: ["Accept incoming", "들어오는 변경 적용", "取り込み側を採用"],
+  undoConflictChoice: ["Undo last choice", "직전 선택 취소", "直前の選択を取り消す"],
+  undoConflictChoiceHelp: [
+    "Restore the text from before the last accepted side. Editing the result clears this choice.",
+    "마지막으로 변경을 적용하기 전 텍스트로 되돌립니다. 결과를 직접 편집하면 이 취소 기록이 지워집니다.",
+    "最後に変更を採用する前のテキストに戻します。結果を直接編集すると、この取り消し履歴は消去されます。",
+  ],
   conflictResult: ["Resolved text", "해결 결과", "解決後のテキスト"],
   saveAndStage: ["Save and stage", "저장 후 스테이징", "保存してステージ"],
   reloadConflict: ["Reload file", "파일 다시 불러오기", "ファイルを再読み込み"],
@@ -192,14 +233,24 @@ export const messages = {
     "競合の状態が変わりました。保存する前にファイルを再読み込みしてください。",
   ],
   unsupportedConflict: [
-    "Open this conflict in an external editor. Diffinch can resolve regular UTF-8 text files up to 2 MB.",
-    "외부 편집기에서 충돌을 해결하세요. Diffinch는 2MB 이하의 일반 UTF-8 텍스트 파일을 해결할 수 있습니다.",
-    "外部エディターで競合を解決してください。Diffinch では 2 MB 以下の通常の UTF-8 テキストファイルを解決できます。",
+    "Open this conflict in an external editor. Diffinch can resolve regular UTF-8 text files up to 2 MiB.",
+    "외부 편집기에서 충돌을 해결하세요. Diffinch는 2 MiB 이하의 일반 UTF-8 텍스트 파일을 해결할 수 있습니다.",
+    "外部エディターで競合を解決してください。Diffinch では 2 MiB 以下の通常の UTF-8 テキストファイルを解決できます。",
   ],
   unresolvedConflict: [
     "Remove the remaining conflict markers before staging.",
     "스테이징하기 전에 남은 충돌 표시를 제거하세요.",
     "ステージする前に残りの競合マーカーを取り除いてください。",
+  ],
+  conflictResultTooLarge: [
+    "The resolved text exceeds the 2 MiB UTF-8 limit. Shorten it before saving; your draft is kept.",
+    "해결 결과가 UTF-8 기준 2 MiB를 초과합니다. 내용을 줄인 후 저장하세요. 초안은 유지됩니다.",
+    "解決後のテキストが UTF-8 の 2 MiB 制限を超えています。保存前に短くしてください。下書きは保持されます。",
+  ],
+  conflictResultNul: [
+    "Remove NUL characters from the resolved text before saving. Your draft is kept.",
+    "저장하기 전에 해결 결과의 NUL 문자를 제거하세요. 초안은 유지됩니다.",
+    "保存前に解決後のテキストから NUL 文字を削除してください。下書きは保持されます。",
   ],
   conflictResolved: [
     "Resolution saved and staged",
@@ -430,6 +481,7 @@ export const messages = {
     "커밋 메시지를 불러오는 중…",
     "コミットメッセージを読み込み中…",
   ],
+  rebaseRetryMessage: ["Retry loading message", "메시지 다시 불러오기", "メッセージを再読み込み"],
   rebaseSquash: [
     "Squash (combine messages)",
     "합치기 (메시지 결합)",
@@ -631,6 +683,16 @@ export const messages = {
     "커밋 제목을 복사하지 못했습니다.\n{title}",
     "コミットのタイトルをコピーできませんでした。\n{title}",
   ],
+  commitMessageCopied: [
+    "Commit message copied",
+    "커밋 메시지 복사 완료",
+    "コミットメッセージをコピーしました",
+  ],
+  commitMessageCopyFailed: [
+    "Couldn’t copy the commit message.\n{id}",
+    "커밋 메시지를 복사하지 못했습니다.\n{id}",
+    "コミットメッセージをコピーできませんでした。\n{id}",
+  ],
   noCommits: ["No commits yet", "아직 커밋 없음", "コミットはまだありません"],
   oneCommit: ["{count} commit", "커밋 {count}개", "{count} 件のコミット"],
   commits: ["{count} commits", "커밋 {count}개", "{count} 件のコミット"],
@@ -640,6 +702,7 @@ export const messages = {
   optionalDescription: ["Description (optional)", "설명 (선택 사항)", "説明（任意）"],
   commitDescription: ["Commit description", "커밋 설명", "コミットの説明"],
   loadingCommitDescription: ["Loading description…", "설명을 불러오는 중…", "説明を読み込み中…"],
+  retryCommitDescription: ["Retry loading description", "설명 다시 불러오기", "説明を再読み込み"],
   noCommitDescription: ["No description", "설명 없음", "説明なし"],
   signCommit: ["Sign commit", "커밋에 서명", "コミットに署名"],
   signingSettings: ["Commit signing settings", "커밋 서명 설정", "コミット署名の設定"],
@@ -979,6 +1042,11 @@ export const messages = {
   createTagHere: ["Create tag here", "여기에 태그 만들기", "ここにタグを作成"],
   copyCommitSha: ["Copy commit SHA", "커밋 SHA 복사", "コミットの SHA をコピー"],
   copyCommitTitle: ["Copy commit title", "커밋 제목 복사", "コミットのタイトルをコピー"],
+  copyCommitMessage: [
+    "Copy full commit message",
+    "커밋 메시지 전체 복사",
+    "コミットメッセージ全体をコピー",
+  ],
   branchForActions: ["Branch for actions", "작업 대상 브랜치", "操作対象のブランチ"],
   namedRemoteBranch: ["{name} (remote)", "{name} (원격)", "{name}（リモート）"],
   namedLocalBranch: ["{name} (local)", "{name} (로컬)", "{name}（ローカル）"],
@@ -1191,6 +1259,11 @@ export const messages = {
     "Git이 유효한 UTF-8이 아닌 경로를 반환했습니다.",
     "Git が無効な UTF-8 のパスを返しました。",
   ],
+  referenceEncoding: [
+    "Git returned a branch, tag, or remote name that is not valid UTF-8.",
+    "Git이 유효한 UTF-8이 아닌 브랜치, 태그 또는 원격 저장소 이름을 반환했습니다.",
+    "Git が有効な UTF-8 ではないブランチ、タグ、またはリモート名を返しました。",
+  ],
   repoPathEncoding: [
     "The repository folder must have a UTF-8 path.",
     "저장소 폴더의 경로는 UTF-8이어야 합니다.",
@@ -1246,6 +1319,11 @@ export const messages = {
     "The stash list changed. Select the stash again before retrying.",
     "스태시 목록이 변경되었습니다. 스태시를 다시 선택한 후 재시도하세요.",
     "スタッシュ一覧が変わりました。スタッシュを選び直してから再試行してください。",
+  ],
+  staleTag: [
+    "The tag changed. Refresh and review it again before deleting.",
+    "태그가 변경되었습니다. 새로 고침한 뒤 다시 확인하고 삭제하세요.",
+    "タグが変わりました。更新して確認し直してから削除してください。",
   ],
   stalePushLease: [
     "The branch, upstream, or push destination changed. Refresh and review the destination again before force pushing.",
@@ -1332,6 +1410,11 @@ export const messages = {
     "선택한 변경 블록이 더 이상 없습니다.",
     "選択した変更ブロックは利用できなくなりました。",
   ],
+  partialHunkNoNewline: [
+    "This selection would join lines because the final newline is missing. Select the final deletion and addition together, or use the whole hunk.",
+    "마지막 줄에 줄바꿈이 없어 선택한 줄들이 붙게 됩니다. 마지막 줄의 삭제와 추가를 함께 선택하거나 변경 블록 전체를 선택하세요.",
+    "末尾の改行がないため、この選択では行が連結されます。最終行の削除と追加を一緒に選択するか、変更ブロック全体を選択してください。",
+  ],
   invalidGitName: [
     "Enter a valid Git name.",
     "유효한 Git 이름을 입력하세요.",
@@ -1341,6 +1424,11 @@ export const messages = {
     "Branch {detail} no longer exists.",
     "{detail} 브랜치가 더 이상 없습니다.",
     "ブランチ {detail} は存在しなくなりました。",
+  ],
+  staleBranch: [
+    "The branch changed. Refresh and review it again before deleting.",
+    "브랜치가 변경되었습니다. 새로 고침한 뒤 다시 확인하고 삭제하세요.",
+    "ブランチが変わりました。更新して確認し直してから削除してください。",
   ],
   branchNotMerged: [
     "The branch has unmerged commits.",

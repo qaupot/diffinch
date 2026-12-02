@@ -67,15 +67,24 @@ export default function InteractiveRebase({
     setSteps((current) => current.map((step) => (step.id === id ? { ...step, ...update } : step)));
   }
 
-  async function changeOperation(id: string, operation: RebaseOperation) {
-    updateStep(id, { operation });
-    if (operation !== "reword" || requestedMessages.current.has(id)) return;
+  async function readMessage(id: string) {
+    if (requestedMessages.current.has(id)) return;
     requestedMessages.current.add(id);
+    updateStep(id, { message: undefined, messageError: undefined });
     try {
       updateStep(id, { message: await loadMessage(id) });
     } catch (error) {
+      requestedMessages.current.delete(id);
       updateStep(id, { message: "", messageError: errorMessage(error) });
     }
+  }
+
+  function changeOperation(id: string, operation: RebaseOperation) {
+    updateStep(id, { operation });
+    // Returning to Reword must keep manual text, including a fallback entered
+    // after a read failure. Only the explicit retry replaces that failed read.
+    if (operation === "reword" && steps.find((step) => step.id === id)?.message === undefined)
+      void readMessage(id);
   }
 
   function move(index: number, direction: -1 | 1) {
@@ -167,9 +176,19 @@ export default function InteractiveRebase({
                     />
                   </label>
                   {step.messageError && (
-                    <p className="modal-error" role="alert">
-                      {t(step.messageError.key, step.messageError.values)}
-                    </p>
+                    <>
+                      <p className="modal-error" role="alert">
+                        {t(step.messageError.key, step.messageError.values)}
+                      </p>
+                      <button
+                        type="button"
+                        className="plain-button"
+                        disabled={busy}
+                        onClick={() => void readMessage(step.id)}
+                      >
+                        {t("rebaseRetryMessage")}
+                      </button>
+                    </>
                   )}
                 </div>
               )}

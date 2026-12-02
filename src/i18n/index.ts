@@ -21,8 +21,9 @@ export function readLocale(): Locale {
 
 const localeIndex: Record<Locale, number> = { en: 0, ko: 1, ja: 2 };
 
-function formatDateTime(value: string) {
+function formatDateTime(value: string | number) {
   const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
@@ -38,7 +39,9 @@ function formatLocale(locale: Locale) {
         return typeof value === "number" ? number.format(value) : (value ?? token);
       });
     },
-    dateTime: formatDateTime,
+    dateTime(value: string | number) {
+      return formatDateTime(value) ?? messages.dateUnavailable[localeIndex[locale]];
+    },
   };
 }
 

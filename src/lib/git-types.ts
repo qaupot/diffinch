@@ -1,5 +1,9 @@
 import type { MessageKey } from "../i18n/messages";
-import type { RepositoryToolAction } from "./repository-tools";
+import type {
+  RepositoryToolAction,
+  RepositoryToolKind,
+  RepositoryToolState,
+} from "./repository-tools";
 
 export type GitError = { key: MessageKey; detail?: string };
 
@@ -14,6 +18,7 @@ export type GitActionRequest = { id: string; action: Action; interactiveSigning?
 export type SigningPrompt = { promptId: number; retry: boolean };
 export type SigningResponse = { id: string; promptId: number; passphrase: string | null };
 export type EditorCommand = { program: string; args: string[] };
+export type EditorTarget = { kind: "path"; path: string } | { kind: "change"; id: string };
 export type FileRevision = Commit & { path: string; previousPath: string | null; deleted: boolean };
 export type FileHistory = { commits: FileRevision[]; hasMore: boolean };
 export type BlameLine = {
@@ -26,7 +31,13 @@ export type BlameLine = {
   line: number;
   text: string;
 };
-export type FileBlame = { lines: BlameLine[]; totalLines: number; page: number; hasMore: boolean };
+export type FileBlame = {
+  lines: BlameLine[];
+  totalLines: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
 export type FileInspectionRequest =
   | { kind: "catalog"; revision: string }
   | { kind: "history"; revision: string; file: string; limit: number }
@@ -48,6 +59,7 @@ export type FileChange = {
   id: string;
   path: string;
   originalPath: string | null;
+  historyPath: string | null;
   index: string;
   worktree: string;
   conflict: boolean;
@@ -72,7 +84,7 @@ export type Worktree = {
   prunable: string | null;
 };
 export type WorktreeMode = "newBranch" | "existingBranch" | "detached";
-export type Tag = { name: string; tip: string };
+export type Tag = { name: string; tip: string; objectId: string };
 export type Stash = { id: string; tip: string; subject: string };
 export type RemoteRefKind = "branch" | "tag";
 export type CredentialHelper =
@@ -193,7 +205,18 @@ export type Diff = {
   hunkToken: string | null;
   images?: ImagePreview[];
 };
-export type DiffOptions = { ignoreWhitespace: boolean; page: number };
+export type DiffContext = "3" | "10" | "all";
+export type DiffOptions = {
+  ignoreWhitespace: boolean;
+  page: number;
+  context?: DiffContext;
+  parent?: number;
+};
+export type DiffRequest =
+  | { kind: "file"; id: string; staged: boolean; options: DiffOptions }
+  | { kind: "changes"; staged: boolean; options: DiffOptions }
+  | { kind: "commit"; id: string; options: DiffOptions }
+  | { kind: "comparison"; base: string; target: string; id: string; options: DiffOptions };
 export type WorkingState = Pick<Snapshot, "status" | "operation" | "pushLease">;
 export type RefreshScope = "working" | "full" | "unavailable";
 export type DiscardPlan = { id: string; token: string };
@@ -219,7 +242,7 @@ export type Selection =
   | { kind: "changes"; id: "unstaged" | "staged" };
 export type HeadTarget = { branch: string | null; head: string | null };
 export type Action =
-  | { kind: "openEditor"; file: string; editor: EditorCommand }
+  | { kind: "openEditor"; target: EditorTarget; editor: EditorCommand }
   | { kind: "mergeTool"; id: string }
   | { kind: "repositoryTool"; action: RepositoryToolAction }
   | { kind: "stage" | "unstage"; id: string }
@@ -244,6 +267,7 @@ export type Action =
       index: number;
       token: string;
       page?: number;
+      context?: DiffContext;
       lines?: number[];
     }
   | { kind: "resolveConflict"; id: string; token: string; text: string }
@@ -279,7 +303,9 @@ export type Action =
       steps: RebaseStep[];
     }
   | { kind: "createTag"; name: string; start?: string }
-  | { kind: "deleteBranch" | "deleteTag" | "removeRemote"; name: string }
+  | { kind: "removeRemote"; name: string }
+  | { kind: "deleteBranch"; name: string; tip: string }
+  | { kind: "deleteTag"; name: string; objectId: string }
   | {
       kind: "deleteRemoteRef";
       refKind: RemoteRefKind;
@@ -300,3 +326,25 @@ export type Action =
       token: string;
     }
   | { kind: "saveSettings"; settings: Settings };
+
+export type RepositoryInspectionRequest =
+  | { kind: "comparison"; base: string; target: string; fromMergeBase: boolean }
+  | { kind: "sync"; incoming: boolean; limit: number }
+  | { kind: "reflog"; reference: string; limit: number }
+  | { kind: "diff"; id: string; options: DiffOptions }
+  | { kind: "tools"; tool: RepositoryToolKind };
+export type TimelineEntry = {
+  commit: Commit;
+  selector: string | null;
+  message: string | null;
+  eventDate: string | null;
+};
+export type RepositoryTimeline = { entries: TimelineEntry[]; reference: string; hasMore: boolean };
+export type RepositoryInspectionResult =
+  | { kind: "comparison"; data: Comparison }
+  | { kind: "sync"; data: RepositoryTimeline }
+  | { kind: "reflog"; data: RepositoryTimeline }
+  | { kind: "diff"; data: Diff }
+  | { kind: "tools"; data: RepositoryToolState };
+
+export type ExitRequest = { kind: "enable" | "confirm" };

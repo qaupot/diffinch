@@ -3,6 +3,7 @@ import type { LocalizedMessage } from "../i18n";
 import type { MessageKey } from "../i18n/messages";
 import type {
   Action,
+  ExitRequest,
   AuthorPlan,
   CommitSearch,
   CommitSearchRequest,
@@ -14,12 +15,15 @@ import type {
   CredentialUpdate,
   Diff,
   DiffOptions,
+  DiffRequest,
   DiscardPlan,
   FileChange,
   FileInspectionRequest,
   FileInspectionResult,
   HistoryPage,
   HistoryPageRequest,
+  RepositoryInspectionRequest,
+  RepositoryInspectionResult,
   RebasePlan,
   RefreshScope,
   RemoteRefKind,
@@ -50,12 +54,75 @@ export const canDiscard = (file: FileChange) =>
 export const basename = (path: string) => path.split("/").at(-1) ?? path;
 export const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
+// Repository roots are native absolute paths. Git file paths instead use `/`
+// and can contain literal backslashes, so keep their path helpers separate.
+function repositoryPath(path: string) {
+  const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(path) || /Win/.test(navigator.platform);
+  const normalized = windows ? path.replaceAll("\\", "/") : path;
+  const prefix = windows
+    ? normalized.match(
+        /^(?:[A-Za-z]:\/|\/\/[?.]\/UNC\/[^/]+\/[^/]+|\/\/[?.]\/[^/]+\/|\/\/[^/]+\/[^/]+)/i,
+      )?.[0]
+    : undefined;
+  const root = prefix?.length ?? (normalized.startsWith("/") ? 1 : 0);
+  let end = normalized.length;
+  while (end > root && normalized[end - 1] === "/") end -= 1;
+  return { normalized, root, end };
+}
+
+export function repositoryParent(path: string) {
+  const { normalized, root, end } = repositoryPath(path);
+  return path.slice(0, Math.max(root, normalized.lastIndexOf("/", end - 1)));
+}
+
+export function repositoryName(path: string) {
+  const { normalized, root, end } = repositoryPath(path);
+  return end <= root
+    ? path.slice(0, root)
+    : path.slice(normalized.lastIndexOf("/", end - 1) + 1, end);
+}
+
 function desktop<T>(command: string, args?: Record<string, unknown>) {
   if (!native) return Promise.reject({ key: "desktopRequired" } satisfies LocalizedMessage);
   return invoke<T>(command, args);
 }
 
+async function cancellableRead<T>(
+  command: "inspect_diff" | "inspect_repository",
+  path: string,
+  request: DiffRequest | RepositoryInspectionRequest,
+  signal?: AbortSignal,
+) {
+  if (signal?.aborted) throw { key: "operationInterrupted" } satisfies LocalizedMessage;
+  const id = crypto.randomUUID();
+  let ready = false;
+  let sent = false;
+  let settled = false;
+  const cancel = () => {
+    if (ready && !sent && !settled) {
+      sent = true;
+      void git.cancelTransfer(id).catch(() => {});
+    }
+  };
+  signal?.addEventListener("abort", cancel);
+  try {
+    return await desktop<T>(command, {
+      path,
+      request,
+      id,
+      progress: new Channel<number>(() => {
+        ready = true;
+        if (signal?.aborted) cancel();
+      }),
+    });
+  } finally {
+    settled = true;
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 export const git = {
+  appExit: (request: ExitRequest) => desktop<void>("app_exit", { request }),
   credentialTargets: (path: string, remote: string) =>
     desktop<CredentialTarget[]>("credential_targets", { path, remote }),
   credentialAccount: (path: string, request: CredentialAccountRequest) =>
@@ -76,11 +143,13 @@ export const git = {
     caseSensitive: boolean,
     signal: AbortSignal,
   ) => {
+    if (signal.aborted) throw { key: "operationInterrupted" } satisfies LocalizedMessage;
     const request: CommitSearchRequest = { id: crypto.randomUUID(), query, field, caseSensitive };
     let ready = false;
     let sent = false;
+    let settled = false;
     const cancel = () => {
-      if (ready && !sent) {
+      if (ready && !sent && !settled) {
         sent = true;
         void git.cancelTransfer(request.id).catch(() => {});
       }
@@ -96,6 +165,7 @@ export const git = {
         }),
       });
     } finally {
+      settled = true;
       signal.removeEventListener("abort", cancel);
     }
   },
@@ -131,22 +201,52 @@ export const git = {
     desktop<RemoteRefs>("remote_refs", { path, remote, kind }),
   conflict: (path: string, id: string) => desktop<Conflict>("conflict", { path, id }),
   discardPlan: (path: string, id: string) => desktop<DiscardPlan>("discard_plan", { path, id }),
-  compare: (path: string, base: string, target: string, fromMergeBase: boolean) =>
-    desktop<Comparison>("compare", { path, base, target, fromMergeBase }),
-  compareFile: (path: string, comparison: Comparison, id: string, options: DiffOptions) =>
-    desktop<Diff>("compare_file", {
+  compare: async (
+    path: string,
+    base: string,
+    target: string,
+    fromMergeBase: boolean,
+    signal?: AbortSignal,
+  ) => {
+    const result = await cancellableRead<
+      Extract<RepositoryInspectionResult, { kind: "comparison" }>
+    >("inspect_repository", path, { kind: "comparison", base, target, fromMergeBase }, signal);
+    return result.data;
+  },
+  compareFile: (
+    path: string,
+    comparison: Comparison,
+    id: string,
+    options: DiffOptions,
+    signal?: AbortSignal,
+  ) =>
+    cancellableRead<Diff>(
+      "inspect_diff",
       path,
-      base: comparison.base,
-      target: comparison.target,
+      { kind: "comparison", base: comparison.base, target: comparison.target, id, options },
+      signal,
+    ),
+  jsonDiff: (path: string, selection: Selection, options: DiffOptions, signal?: AbortSignal) =>
+    cancellableRead<Diff>(
+      "inspect_diff",
+      path,
+      selection.kind === "changes"
+        ? { kind: "changes", staged: selection.id === "staged", options }
+        : { ...selection, options },
+      signal,
+    ),
+  inspectRepository: (
+    path: string,
+    request: RepositoryInspectionRequest,
+    id: string,
+    progress: (percent: number) => void,
+  ) =>
+    desktop<RepositoryInspectionResult>("inspect_repository", {
+      path,
+      request,
       id,
-      options,
+      progress: new Channel(progress),
     }),
-  jsonDiff: (path: string, selection: Selection, options: DiffOptions) =>
-    selection.kind === "file"
-      ? desktop<Diff>("file_diff", { path, id: selection.id, staged: selection.staged, options })
-      : selection.kind === "changes"
-        ? desktop<Diff>("changes_diff", { path, staged: selection.id === "staged", options })
-        : desktop<Diff>("commit_diff", { path, id: selection.id, options }),
   inspectFile: (
     path: string,
     request: FileInspectionRequest,

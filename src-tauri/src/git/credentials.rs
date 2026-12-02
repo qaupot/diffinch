@@ -2,7 +2,7 @@ use super::{
     credential_helpers::CredentialHelperSettings,
     process::{execute, read_output},
     remotes::{push_destination, redact_remote},
-    GitError, Repo, Result, OUTPUT_LIMIT,
+    trim_line, GitError, Repo, Result, OUTPUT_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -65,10 +65,48 @@ pub(super) fn authentication_required(message: &str) -> bool {
 impl Repo {
     pub(super) fn credential_urls(&self, remote: &str) -> Result<Vec<String>> {
         self.tracked_remote(remote)?;
-        let fetch = self.text(["remote", "get-url", "--", remote])?;
-        let push = self.text(["remote", "get-url", "--push", "--all", "--", remote])?;
-        let mut urls = vec![fetch];
-        for url in push.lines() {
+        // get-url separates destinations with LF. Read the configured values
+        // with NUL boundaries first so one malformed URL cannot become several
+        // otherwise valid credential destinations.
+        for key in ["url", "pushurl"] {
+            let mut git = self.command();
+            git.args([
+                "config",
+                "--null",
+                "--get-all",
+                &format!("remote.{remote}.{key}"),
+            ]);
+            let values = execute(git, &[1], None)?;
+            if values.truncated
+                || values
+                    .bytes
+                    .iter()
+                    .any(|byte| matches!(byte, b'\r' | b'\n'))
+            {
+                return Err("credentialsFailed".into());
+            }
+        }
+        let fetch = self.run(["remote", "get-url", "--", remote])?;
+        let push = self.run(["remote", "get-url", "--push", "--all", "--", remote])?;
+        // Git writes binary stdout on Windows too. A CR can belong to a URL
+        // rewrite and must never be stripped as a line-ending separator.
+        if fetch.truncated
+            || push.truncated
+            || fetch.bytes.contains(&b'\r')
+            || push.bytes.contains(&b'\r')
+        {
+            return Err("credentialsFailed".into());
+        }
+        // These URLs identify credential stores and configuration scopes. Never
+        // substitute a different URL when Git returns unrepresentable bytes.
+        let fetch =
+            std::str::from_utf8(trim_line(&fetch.bytes)).map_err(|_| "credentialsFailed")?;
+        let push = std::str::from_utf8(trim_line(&push.bytes)).map_err(|_| "credentialsFailed")?;
+        if fetch.contains('\n') {
+            return Err("credentialsFailed".into());
+        }
+        let mut urls = vec![fetch.to_owned()];
+        for url in push.split_terminator('\n') {
             if !urls.iter().any(|item| item == url) {
                 urls.push(url.to_owned());
             }
@@ -406,6 +444,264 @@ mod tests {
                 .key,
             "credentialDestinationChanged"
         );
+    }
+
+    #[test]
+    fn non_utf8_remote_urls_cannot_alias_a_reviewed_credential_destination() {
+        for field in ["url", "pushurl"] {
+            for password in [Some("replacement-token"), None] {
+                let (dir, repo) = setup();
+                let url = "https://credentials.example.invalid/team/repo\u{fffd}.git";
+                repo.run(["config", "credential.useHttpPath", "true"])
+                    .unwrap();
+                repo.run(["config", &format!("remote.origin.{field}"), url])
+                    .unwrap();
+                let targets = repo.credential_targets("origin").unwrap();
+                let target = targets
+                    .iter()
+                    .find(|target| target.destination == push_destination(url))
+                    .unwrap();
+                repo.update_credentials(update(target, Some("original-token")))
+                    .unwrap();
+                let stored_path = dir.path().join("test credentials");
+                let stored = std::fs::read(&stored_path).unwrap();
+                repo.run(["config", "--unset-all", &format!("remote.origin.{field}")])
+                    .unwrap();
+                let config_path = repo.git_dir().unwrap().join("config");
+                let mut config = std::fs::read(&config_path).unwrap();
+                config.extend_from_slice(format!("\n[remote \"origin\"]\n\t{field} = https://credentials.example.invalid/team/repo").as_bytes());
+                config.extend_from_slice(b"\xff.git\n");
+                std::fs::write(&config_path, &config).unwrap();
+
+                let result = repo.update_credentials(update(target, password));
+                assert_eq!(
+                    result.as_ref().err().map(|error| error.key),
+                    Some("credentialsFailed"),
+                    "{field}: saving={}",
+                    password.is_some()
+                );
+                assert_eq!(std::fs::read(&stored_path).unwrap(), stored);
+                assert_eq!(std::fs::read(&config_path).unwrap(), config);
+                let targets = repo.credential_targets("origin");
+                assert_eq!(
+                    targets.as_ref().err().map(|error| error.key),
+                    Some("credentialsFailed")
+                );
+                let account = repo.credential_account(crate::git::CredentialAccountRequest {
+                    remote: "origin".into(),
+                    destination: target.destination.clone(),
+                });
+                assert_eq!(
+                    account.as_ref().err().map(|error| error.key),
+                    Some("credentialAccountFailed")
+                );
+                assert_eq!(
+                    repo.configure_credential_helper("origin", &target.destination, None, "")
+                        .unwrap_err()
+                        .key,
+                    "credentialHelperFailed"
+                );
+                assert_eq!(std::fs::read(&stored_path).unwrap(), stored);
+                assert_eq!(std::fs::read(&config_path).unwrap(), config);
+            }
+        }
+    }
+
+    #[test]
+    fn multiline_remote_urls_cannot_alias_a_reviewed_credential_destination() {
+        for field in ["url", "pushurl"] {
+            for separator in ["\n", "\r\n"] {
+                for password in [Some("replacement-token"), None] {
+                    let (dir, repo) = setup();
+                    let url = "https://push.example.invalid/team/repo.git";
+                    repo.run(["config", &format!("remote.origin.{field}"), url])
+                        .unwrap();
+                    let targets = repo.credential_targets("origin").unwrap();
+                    let target = targets
+                        .iter()
+                        .find(|target| target.destination == push_destination(url))
+                        .unwrap();
+                    repo.update_credentials(update(target, Some("original-token")))
+                        .unwrap();
+                    let stored_path = dir.path().join("test credentials");
+                    let stored = std::fs::read(&stored_path).unwrap();
+                    repo.run([
+                        "config",
+                        &format!("remote.origin.{field}"),
+                        &format!("{url}{separator}https://other.example.invalid/repo.git"),
+                    ])
+                    .unwrap();
+                    let config_path = repo.git_dir().unwrap().join("config");
+                    let config = std::fs::read(&config_path).unwrap();
+
+                    let result = repo.update_credentials(update(target, password));
+                    assert_eq!(
+                        result.as_ref().err().map(|error| error.key),
+                        Some("credentialsFailed"),
+                        "{field}: {separator:?}, saving={}",
+                        password.is_some()
+                    );
+                    assert_eq!(std::fs::read(&stored_path).unwrap(), stored);
+                    assert_eq!(std::fs::read(&config_path).unwrap(), config);
+                    assert_eq!(
+                        repo.credential_targets("origin").err().unwrap().key,
+                        "credentialsFailed"
+                    );
+                    assert_eq!(
+                        repo.credential_account(crate::git::CredentialAccountRequest {
+                            remote: "origin".into(),
+                            destination: target.destination.clone()
+                        })
+                        .err()
+                        .unwrap()
+                        .key,
+                        "credentialAccountFailed"
+                    );
+                    assert_eq!(
+                        repo.configure_credential_helper("origin", &target.destination, None, "")
+                            .unwrap_err()
+                            .key,
+                        "credentialHelperFailed"
+                    );
+                    assert_eq!(std::fs::read(&stored_path).unwrap(), stored);
+                    assert_eq!(std::fs::read(&config_path).unwrap(), config);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rewritten_push_urls_keep_carriage_returns_out_of_credential_destinations() {
+        for password in [Some("replacement-token"), None] {
+            let (dir, repo) = setup();
+            let url = "https://push.example.invalid/team/repo.git";
+            repo.run(["config", "remote.origin.pushurl", url]).unwrap();
+            let targets = repo.credential_targets("origin").unwrap();
+            let target = targets
+                .iter()
+                .find(|target| target.destination == push_destination(url))
+                .unwrap();
+            repo.update_credentials(update(target, Some("original-token")))
+                .unwrap();
+            let stored_path = dir.path().join("test credentials");
+            let stored = std::fs::read(&stored_path).unwrap();
+            repo.run(["config", "remote.origin.pushurl", "short:repo.git"])
+                .unwrap();
+            repo.run([
+                "config",
+                "--add",
+                "remote.origin.pushurl",
+                "https://other.example.invalid/repo.git",
+            ])
+            .unwrap();
+            repo.run([
+                "config",
+                &format!("url.{url}\r.insteadOf"),
+                "short:repo.git",
+            ])
+            .unwrap();
+            let config_path = repo.git_dir().unwrap().join("config");
+            let config = std::fs::read(&config_path).unwrap();
+            let result = repo.update_credentials(update(target, password));
+            assert_eq!(
+                result.as_ref().err().map(|error| error.key),
+                Some("credentialsFailed")
+            );
+            assert_eq!(std::fs::read(&stored_path).unwrap(), stored);
+            assert_eq!(std::fs::read(&config_path).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn multiple_rewritten_push_urls_keep_separate_credential_stores() {
+        let (dir, repo) = setup();
+        repo.run(["config", "credential.useHttpPath", "true"])
+            .unwrap();
+        repo.run(["config", "remote.origin.url", "fetch:repo.git"])
+            .unwrap();
+        repo.run(["config", "remote.origin.pushurl", "first:repo.git"])
+            .unwrap();
+        repo.run([
+            "config",
+            "--add",
+            "remote.origin.pushurl",
+            "second:repo.git",
+        ])
+        .unwrap();
+        for prefix in ["fetch", "first", "second"] {
+            repo.run([
+                "config",
+                &format!("url.https://credentials.example.invalid/{prefix}/.insteadOf"),
+                &format!("{prefix}:"),
+            ])
+            .unwrap();
+        }
+        repo.run([
+            "config",
+            "url.https://ignored.example.invalid/.pushInsteadOf",
+            "first:",
+        ])
+        .unwrap();
+        let expected = [
+            "https://credentials.example.invalid/fetch/repo.git",
+            "https://credentials.example.invalid/first/repo.git",
+            "https://credentials.example.invalid/second/repo.git",
+        ];
+        assert_eq!(repo.credential_urls("origin").unwrap(), expected);
+        let targets = repo.credential_targets("origin").unwrap();
+        assert_eq!(targets.len(), 3);
+        for (index, target) in targets.iter().enumerate() {
+            assert_eq!(target.destination, push_destination(expected[index]));
+            repo.update_credentials(update(target, Some(&format!("token-{index}"))))
+                .unwrap();
+        }
+        for (index, url) in expected.iter().enumerate() {
+            assert!(string(&fill(&repo, url).unwrap().bytes)
+                .contains(&format!("password=token-{index}")));
+        }
+        let config_path = dir.path().join(".git/config");
+        let config = std::fs::read(&config_path).unwrap();
+        repo.update_credentials(update(&targets[1], None)).unwrap();
+        assert!(fill(&repo, expected[1]).is_err());
+        for index in [0, 2] {
+            assert!(string(&fill(&repo, expected[index]).unwrap().bytes)
+                .contains(&format!("password=token-{index}")));
+        }
+        assert_eq!(std::fs::read(&config_path).unwrap(), config);
+    }
+
+    #[test]
+    fn unicode_credential_urls_keep_their_exact_destinations_and_separate_stores() {
+        let (_dir, repo) = setup();
+        let fetch = "https://credentials.example.invalid/한글\u{fffd}.git";
+        let push = "https://credentials.example.invalid/日本語\u{fffd}.git";
+        repo.run(["config", "credential.useHttpPath", "true"])
+            .unwrap();
+        repo.run(["remote", "set-url", "origin", fetch]).unwrap();
+        repo.run(["remote", "set-url", "--push", "origin", push])
+            .unwrap();
+        assert_eq!(repo.credential_urls("origin").unwrap(), [fetch, push]);
+        let targets = repo.credential_targets("origin").unwrap();
+        assert_eq!(targets.len(), 2);
+        for (target, url) in targets.iter().zip([fetch, push]) {
+            assert_eq!(target.destination, push_destination(url));
+            repo.update_credentials(update(target, Some("unicode-token")))
+                .unwrap();
+            assert!(string(&fill(&repo, url).unwrap().bytes).contains("password=unicode-token"));
+            let account = repo
+                .credential_account(crate::git::CredentialAccountRequest {
+                    remote: "origin".into(),
+                    destination: target.destination.clone(),
+                })
+                .unwrap();
+            assert_eq!(account.username.as_deref(), Some("test-user"));
+        }
+        let config_path = repo.git_dir().unwrap().join("config");
+        let config = std::fs::read(&config_path).unwrap();
+        repo.update_credentials(update(&targets[0], None)).unwrap();
+        assert!(fill(&repo, fetch).is_err());
+        assert!(string(&fill(&repo, push).unwrap().bytes).contains("password=unicode-token"));
+        assert_eq!(std::fs::read(&config_path).unwrap(), config);
     }
 
     #[test]

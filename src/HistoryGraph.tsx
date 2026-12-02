@@ -1,12 +1,4 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "./i18n";
 import GraphCommitDescription from "./GraphCommitDescription";
 import HistoryTable from "./HistoryTable";
@@ -45,7 +37,7 @@ import {
   type Tag,
 } from "./lib/git";
 import { historyEntries, layoutGraph } from "./lib/graph";
-import { isComposing } from "./lib/keyboard";
+import { isComposing, listNavigationIndex } from "./lib/keyboard";
 import { useVirtualRows } from "./lib/virtual";
 
 const rowHeight = 42;
@@ -58,6 +50,7 @@ export type CommitCommand =
   | "tag"
   | "copySha"
   | "copyTitle"
+  | "copyMessage"
   | "cherryPick"
   | "revert"
   | "changeAuthor"
@@ -73,6 +66,7 @@ type Jump = { id: string; label: string };
 type Props = {
   id: string;
   repo: Snapshot;
+  active?: boolean;
   filtered: boolean;
   query: string;
   searchInput: RefObject<HTMLInputElement | null>;
@@ -177,6 +171,7 @@ function GraphCell({
 export default function HistoryGraph({
   id,
   repo,
+  active = true,
   filtered,
   query,
   searchInput,
@@ -211,14 +206,30 @@ export default function HistoryGraph({
   const menuPanel = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
   const focusReturn = useRef<HTMLElement | null>(null);
-  const stagedCount = repo.status.files.filter(staged).length;
-  const unstagedCount = repo.status.files.filter(unstaged).length;
+  const stagedCount = useMemo(() => repo.status.files.filter(staged).length, [repo.status.files]);
+  const unstagedCount = useMemo(
+    () => repo.status.files.filter(unstaged).length,
+    [repo.status.files],
+  );
   const entries = useMemo(
     () => historyEntries(commits, head, stagedCount, unstagedCount),
     [commits, head, stagedCount, unstagedCount],
   );
   const rows = useVirtualRows(entries.length, rowHeight, 28);
   const focusSelection = useRef(false);
+  const focusScope = useMemo(() => ({ path: repo.path, active }), [repo.path, active]);
+  const focusedControl = useRef<{
+    element: HTMLElement;
+    scope: typeof focusScope;
+  } | null>(null);
+  const [rowFocus, setRowFocus] = useState<{ id: string; scope: typeof focusScope } | null>(null);
+  const renderedEntries = entries.slice(rows.start, rows.end);
+  const visibleEntries = entries.slice(rows.firstVisible, rows.firstVisible + rows.pageSize);
+  const preferredId = rowFocus?.scope === focusScope ? rowFocus.id : selectedId;
+  const rowTabStop =
+    visibleEntries.find((entry) => entry.id === preferredId)?.id ??
+    visibleEntries.find((entry) => entry.id === selectedId)?.id ??
+    entries[rows.firstVisible]?.id;
   const graph = useMemo(() => layoutGraph(entries), [entries]);
   const refs = useMemo(() => {
     const map = new Map<string, Reference[]>();
@@ -272,6 +283,7 @@ export default function HistoryGraph({
   const width = laneX(graph.width - 1) + 13;
   const selectedCommit = commits.find(({ id }) => id === selectedId);
   const menuCommit = menu ? commits.find(({ id }) => id === menu.id) : undefined;
+  const hasMenuCommit = !!menuCommit;
   const actionableBranches = menuCommit
     ? (refs.get(menuCommit.id) ?? []).flatMap((ref) =>
         ref.kind === "branch" && !ref.branch.current ? [ref.branch] : [],
@@ -282,6 +294,27 @@ export default function HistoryGraph({
     actionableBranches[0];
   const canChange = !busy && !repo.operation;
   const canRebase = canChange && !!repo.path && !!repo.status.branch && !!head;
+
+  function restoreMenuFocus() {
+    if (
+      !active ||
+      document.querySelector("dialog[open]") ||
+      rows.ref.current?.closest('[hidden], [inert], [aria-hidden="true"]')
+    )
+      return;
+    const trigger = focusReturn.current;
+    const index = trigger?.dataset.historyIndex;
+    const visible =
+      index === undefined ||
+      (Number(index) >= rows.firstVisible && Number(index) < rows.firstVisible + rows.pageSize);
+    const target =
+      trigger?.isConnected && visible
+        ? trigger
+        : (rows.ref.current?.querySelector<HTMLButtonElement>('.graph-row[tabindex="0"]') ??
+          searchInput.current);
+    target?.focus({ preventScroll: true });
+  }
+  const restoreMenuFocusFromEffect = useEffectEvent(restoreMenuFocus);
 
   const revealSelection = useEffectEvent(() => {
     rows.reveal(entries.findIndex((entry) => entry.id === selectedId));
@@ -297,9 +330,39 @@ export default function HistoryGraph({
   }, [selectedId, rows.start, rows.end]);
 
   useLayoutEffect(() => {
+    const focused = focusedControl.current;
+    if (!focused) return;
+    if (focused.scope !== focusScope) {
+      focusedControl.current = null;
+      return;
+    }
+    if (focused.element.isConnected) {
+      if (document.activeElement !== focused.element) focusedControl.current = null;
+      return;
+    }
+    focusedControl.current = null;
+    if (
+      !active ||
+      document.activeElement !== document.body ||
+      document.querySelector("dialog[open]") ||
+      rows.ref.current?.closest('[hidden], [inert], [aria-hidden="true"]')
+    )
+      return;
+    // Removed rows and menu controls must not change the commit being reviewed.
+    const target =
+      rows.ref.current?.querySelector<HTMLButtonElement>('.graph-row[tabindex="0"]') ??
+      searchInput.current;
+    target?.focus({ preventScroll: true });
+  });
+
+  useLayoutEffect(() => {
+    setMenu(null);
+  }, [repo.path]);
+
+  useLayoutEffect(() => {
     const panel = menuPanel.current;
     const point = menu?.point;
-    if (!point || !panel) return;
+    if (!active || !point || !panel) return;
     const place = () => {
       const { width, height } = panel.getBoundingClientRect();
       panel.style.left = `${Math.max(8, Math.min(point.x, innerWidth - width - 8))}px`;
@@ -315,14 +378,20 @@ export default function HistoryGraph({
       panel.style.removeProperty("left");
       panel.style.removeProperty("top");
     };
-  }, [menu]);
+  }, [menu, active]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menu) return;
+    // Hidden workspaces stay mounted. Release their menu and document handlers
+    // before they can intercept keys or restore an obsolete menu on return.
+    if (!active || !hasMenuCommit) {
+      setMenu(null);
+      return;
+    }
     menuPanel.current
       ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
       ?.focus({ preventScroll: true });
-    function outside(event: PointerEvent) {
+    function outside(event: Event) {
       if (
         !menuPanel.current?.contains(event.target as Node) &&
         !menuButton.current?.contains(event.target as Node)
@@ -333,15 +402,17 @@ export default function HistoryGraph({
       if (event.key !== "Escape") return;
       event.stopPropagation();
       setMenu(null);
-      focusReturn.current?.focus();
+      restoreMenuFocusFromEffect();
     }
     document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape);
     return () => {
       document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [menu]);
+  }, [menu, active, hasMenuCommit]);
 
   function nextMatch(direction: number) {
     if (!matchIds.length) return;
@@ -358,6 +429,7 @@ export default function HistoryGraph({
   }
 
   function openMenu(id: string, trigger: HTMLElement, point?: { x: number; y: number }) {
+    if (!active) return;
     focusReturn.current = trigger;
     setBranchTarget("");
     setMenu({ id, point });
@@ -373,8 +445,9 @@ export default function HistoryGraph({
   }
 
   function runCommand(run: () => void) {
+    if (!active) return;
     setMenu(null);
-    focusReturn.current?.focus();
+    restoreMenuFocus();
     run();
   }
 
@@ -432,17 +505,23 @@ export default function HistoryGraph({
               disabled={!selectedCommit}
               title={t("commitActions")}
               aria-label={t("commitActions")}
-              aria-expanded={!!menu}
+              aria-expanded={!!menu && active && hasMenuCommit}
               onClick={(event) =>
                 menu ? setMenu(null) : selectedId && openMenu(selectedId, event.currentTarget)
               }
             >
               <Ellipsis size={19} />
             </button>
-            {menu && menuCommit && (
+            {active && menu && menuCommit && (
               <div
                 ref={menuPanel}
                 className={`dropdown graph-menu${menu.point ? " graph-menu-context" : ""}`}
+                onFocusCapture={(event) => {
+                  focusedControl.current = { element: event.target, scope: focusScope };
+                }}
+                onBlurCapture={(event) => {
+                  if (event.target.isConnected) focusedControl.current = null;
+                }}
               >
                 <div className="menu-label">{menuCommit.shortId}</div>
                 <button
@@ -469,6 +548,13 @@ export default function HistoryGraph({
                 >
                   <Copy size={15} />
                   {t("copyCommitTitle")}
+                </button>
+                <button
+                  disabled={busy || !repo.path}
+                  onClick={() => runCommand(() => onCommitCommand("copyMessage", menuCommit))}
+                >
+                  <Copy size={15} />
+                  {t("copyCommitMessage")}
                 </button>
                 <button
                   disabled={!canChange || !head || menuCommit.parents.length > 1}
@@ -600,6 +686,7 @@ export default function HistoryGraph({
             placeholder={t("findCommit")}
             aria-label={t("findCommit")}
             onKeyDown={(event) => {
+              if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
               if (event.key === "Enter" && !isComposing(event.nativeEvent)) {
                 event.preventDefault();
                 nextMatch(event.shiftKey ? -1 : 1);
@@ -668,15 +755,20 @@ export default function HistoryGraph({
         </label>
       </div>
 
+      <p id={`${id}-keyboard-help`} className="sr-only">
+        {t("graphRowsKeyboardHelp")}
+      </p>
       <div
         ref={rows.ref}
         onScroll={rows.measure}
         className="graph-scroll"
+        role="group"
         aria-label={t("commitsLabel")}
+        aria-describedby={`${id}-keyboard-help`}
       >
         <HistoryTable id={`${id}-table`} path={repo.path} graphWidth={width}>
           <div className="graph-spacer" style={{ height: rows.before }} aria-hidden="true" />
-          {entries.slice(rows.start, rows.end).map((entry, offset) => {
+          {renderedEntries.map((entry, offset) => {
             const index = rows.start + offset;
             const commit = entry.kind === "commit" ? entry : null;
             const active = selectedId === entry.id;
@@ -694,17 +786,34 @@ export default function HistoryGraph({
             return (
               <button
                 data-virtual-row
+                data-history-index={index}
                 key={entry.id}
                 ref={active ? selectedRow : undefined}
                 type="button"
                 className={`graph-row${index % 2 ? " striped" : ""}${commit ? "" : " graph-changes"}${matches.has(entry.id) ? " graph-match" : ""}`}
                 aria-pressed={active}
+                tabIndex={entry.id === rowTabStop ? 0 : -1}
                 aria-label={
                   commit
                     ? `${subject}, ${commit.shortId}, ${commitAuthor(commit)}, ${date}${refNames ? `, ${refNames}` : ""}`
                     : `${subject}, ${count}`
                 }
-                onClick={() => selectEntry(entry)}
+                onFocus={(event) => {
+                  focusedControl.current = { element: event.currentTarget, scope: focusScope };
+                  setRowFocus((current) =>
+                    current?.scope === focusScope && current.id === entry.id
+                      ? current
+                      : { id: entry.id, scope: focusScope },
+                  );
+                }}
+                onBlur={(event) => {
+                  if (event.currentTarget.isConnected) focusedControl.current = null;
+                }}
+                onClick={(event) => {
+                  focusSelection.current = false;
+                  event.currentTarget.focus({ preventScroll: true });
+                  selectEntry(entry);
+                }}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   selectEntry(entry);
@@ -712,17 +821,37 @@ export default function HistoryGraph({
                   openMenu(commit.id, event.currentTarget, { x: event.clientX, y: event.clientY });
                 }}
                 onKeyDown={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    isComposing(event.nativeEvent) ||
+                    event.altKey ||
+                    event.ctrlKey ||
+                    event.metaKey
+                  )
+                    return;
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
                     event.preventDefault();
                     selectEntry(entry);
                     if (!commit) return;
                     openMenu(commit.id, event.currentTarget);
-                  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  } else if (!event.shiftKey) {
+                    const next = listNavigationIndex(
+                      event.key,
+                      index,
+                      entries.length,
+                      rows.pageSize,
+                    );
+                    if (next === null) return;
                     event.preventDefault();
-                    const adjacent = entries[index + (event.key === "ArrowDown" ? 1 : -1)];
-                    if (adjacent) {
-                      focusSelection.current = true;
-                      selectEntry(adjacent);
+                    focusSelection.current = true;
+                    selectEntry(entries[next]);
+                    rows.reveal(next);
+                    const target = rows.ref.current?.querySelector<HTMLButtonElement>(
+                      `[data-history-index="${next}"]`,
+                    );
+                    if (target) {
+                      target.focus({ preventScroll: true });
+                      focusSelection.current = false;
                     }
                   }
                 }}

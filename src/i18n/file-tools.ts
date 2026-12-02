@@ -4,6 +4,21 @@ export const fileToolMessages = {
   operationProgress: ["Git operation progress", "Git 작업 진행률", "Git 操作の進行状況"],
   retryFileInspection: ["Retry", "다시 시도", "再試行"],
   fileHistory: ["File history", "파일 기록", "ファイル履歴"],
+  copyHistoricalPath: [
+    "Copy historical path",
+    "이 리비전의 경로 복사",
+    "このリビジョンのパスをコピー",
+  ],
+  historicalPathCopied: [
+    "Historical path copied",
+    "이 리비전의 경로 복사 완료",
+    "このリビジョンのパスをコピーしました",
+  ],
+  fileHistoryPathUnsupported: [
+    "File history is unavailable because the original file name is not valid UTF-8.",
+    "원래 파일 이름이 유효한 UTF-8이 아니어서 파일 기록을 조회할 수 없습니다.",
+    "元のファイル名が有効な UTF-8 ではないため、ファイル履歴を表示できません。",
+  ],
   fileHistoryHelp: [
     "Browse committed files, follow renames, and inspect who changed each line.",
     "커밋된 파일과 이름 변경 기록을 탐색하고 각 줄을 변경한 사람을 확인하세요.",
@@ -16,6 +31,21 @@ export const fileToolMessages = {
   ],
   browseFileHistory: ["Show file history", "파일 기록 보기", "ファイル履歴を表示"],
   committedFiles: ["Committed files", "커밋된 파일", "コミット済みファイル"],
+  fileCatalogKeyboardHelp: [
+    "Use arrow keys, Home/End, or Page Up/Down to move between files. Press Enter or Space to open file history.",
+    "방향키, Home/End 또는 Page Up/Down으로 파일을 이동하고 Enter나 Space로 파일 기록을 여세요.",
+    "矢印キー、Home/End、Page Up/Down でファイルを移動し、Enter または Space でファイル履歴を開きます。",
+  ],
+  committedFileCount: [
+    "Files: {count} of {total}",
+    "파일 {total}개 중 {count}개",
+    "全 {total} ファイル中 {count} 件",
+  ],
+  emptyFileCatalog: [
+    "No files at this revision.",
+    "이 리비전에 파일이 없습니다.",
+    "このリビジョンにはファイルがありません。",
+  ],
   noFileHistory: [
     "No commits found for this path at the selected revision.",
     "선택한 리비전의 이 경로에 커밋이 없습니다.",
@@ -26,12 +56,28 @@ export const fileToolMessages = {
     "리비전 (브랜치, 태그 또는 커밋)",
     "リビジョン（ブランチ、タグ、コミット）",
   ],
+  fileHistoryNeedsRevision: [
+    "HEAD has no commit yet. Enter an existing branch, tag, or commit to browse its files.",
+    "HEAD에 아직 커밋이 없습니다. 기존 브랜치, 태그 또는 커밋을 입력하여 파일을 조회하세요.",
+    "HEAD にはまだコミットがありません。既存のブランチ、タグ、コミットを入力してファイルを表示してください。",
+  ],
+  fileHistorySource: ["Files at {reference}:", "{reference}의 파일:", "{reference} のファイル："],
   fileDeletedAtRevision: [
     "This commit deleted the file. Select an earlier commit to view blame.",
     "이 커밋에서 파일이 삭제되었습니다. 이전 커밋을 선택해 줄별 기록을 확인하세요.",
     "このコミットでファイルが削除されました。以前のコミットを選択すると行ごとの履歴を確認できます。",
   ],
   blame: ["Blame", "줄별 기록", "行ごとの履歴"],
+  fileMissingAtRevision: [
+    "This file is not present in the selected revision.",
+    "선택한 리비전에 이 파일이 없습니다.",
+    "選択したリビジョンにこのファイルはありません。",
+  ],
+  openBlameCommit: [
+    "Open commit {id} for line {line}",
+    "{line}번째 줄의 커밋 {id} 열기",
+    "{line} 行目のコミット {id} を開く",
+  ],
   filePatch: ["Changes", "변경 사항", "変更内容"],
   blamePage: [
     "Lines {start}–{end} of {total}",
@@ -40,6 +86,8 @@ export const fileToolMessages = {
   ],
   previousBlamePage: ["Previous lines", "이전 줄", "前の行"],
   nextBlamePage: ["Next lines", "다음 줄", "次の行"],
+  blameLineNumber: ["Line number", "줄 번호", "行番号"],
+  goToBlameLine: ["Go to line", "줄로 이동", "指定行へ移動"],
   blameUnsupported: [
     "Blame is available for UTF-8 text files up to 2 MiB.",
     "줄별 기록은 2 MiB 이하의 UTF-8 텍스트 파일에서 사용할 수 있습니다.",

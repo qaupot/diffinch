@@ -9,6 +9,8 @@ import {
 import { createPortal } from "react-dom";
 import { X } from "./icons";
 
+const hiddenAncestor = '[hidden], [inert], [aria-hidden="true"]';
+
 export default function ContextMenuRow({
   children,
   className,
@@ -25,20 +27,22 @@ export default function ContextMenuRow({
   onAction?: () => void;
 }) {
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const row = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
   const available = !!onAction && !disabled;
 
   function close(restore = false) {
     setPosition(null);
-    if (restore) trigger.current?.focus({ preventScroll: true });
+    if (restore && trigger.current?.isConnected && !row.current?.closest(hiddenAncestor))
+      trigger.current.focus({ preventScroll: true });
   }
 
   const closeFromEffect = useEffectEvent(close);
 
   useLayoutEffect(() => {
     if (!position) return;
-    if (!available) {
+    if (!available || row.current?.closest(hiddenAncestor)) {
       closeFromEffect();
       return;
     }
@@ -52,19 +56,35 @@ export default function ContextMenuRow({
     place();
     node.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     function outside(event: Event) {
-      if (!node.contains(event.target as Node)) closeFromEffect();
+      if (!node.contains(event.target as Node))
+        closeFromEffect(event.type === "scroll" && node.contains(document.activeElement));
     }
     function resize() {
-      closeFromEffect(true);
+      closeFromEffect(node.contains(document.activeElement));
     }
     const observer = new ResizeObserver(place);
     observer.observe(node);
+    // A body portal does not inherit a repository tab's hidden/inert state.
+    // Observe only while open so inactive rows cannot leave an actionable menu.
+    const visibility = new MutationObserver(() => {
+      if (row.current?.closest(hiddenAncestor)) closeFromEffect();
+    });
+    for (
+      let ancestor: HTMLElement | null = row.current;
+      ancestor;
+      ancestor = ancestor.parentElement
+    )
+      visibility.observe(ancestor, {
+        attributes: true,
+        attributeFilter: ["hidden", "inert", "aria-hidden"],
+      });
     window.addEventListener("resize", resize);
     document.addEventListener("scroll", outside, true);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
     return () => {
       observer.disconnect();
+      visibility.disconnect();
       window.removeEventListener("resize", resize);
       document.removeEventListener("scroll", outside, true);
       document.removeEventListener("pointerdown", outside);
@@ -73,7 +93,7 @@ export default function ContextMenuRow({
   }, [position, available]);
 
   function open(row: HTMLElement, target: EventTarget, point?: { x: number; y: number }) {
-    if (!available) return;
+    if (!available || row.closest(hiddenAncestor)) return;
     trigger.current =
       (target as HTMLElement).closest<HTMLElement>("button") ?? row.querySelector("button");
     const rect = (trigger.current ?? row).getBoundingClientRect();
@@ -82,6 +102,7 @@ export default function ContextMenuRow({
 
   return (
     <div
+      ref={row}
       className={className}
       style={style}
       onContextMenu={(event) => {

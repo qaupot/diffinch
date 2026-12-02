@@ -3,6 +3,11 @@ import { useTranslation } from "./i18n";
 import { ImageOff } from "./icons";
 import type { ImageVersion, ImagePreview as Preview } from "./lib/git";
 
+export type ImagePreviewOptions = {
+  actualSize: boolean;
+  background: "checkerboard" | "light" | "dark";
+};
+
 function ImageSide({
   version,
   path,
@@ -20,6 +25,7 @@ function ImageSide({
   const src = version?.dataUrl;
   const dimensions = loaded?.src === src ? loaded : null;
   const error = version?.error ?? (src && failed === src ? "imageDecodeFailed" : null);
+  const scrollable = actualSize && !!src && !error;
   return (
     <figure className="image-side">
       <figcaption>
@@ -37,7 +43,14 @@ function ImageSide({
                 : `${(version.size / (1024 * 1024)).toFixed(1)} MiB`)}
         </span>
       </figcaption>
-      <div className={`image-canvas${actualSize ? " actual-size" : ""}`}>
+      <div
+        className={`image-canvas${actualSize ? " actual-size" : ""}`}
+        tabIndex={scrollable ? 0 : undefined}
+        role={scrollable ? "region" : undefined}
+        aria-label={
+          scrollable ? t(before ? "imageBeforeAlt" : "imageAfterAlt", { path }) : undefined
+        }
+      >
         {!version ? (
           <p className="image-placeholder">{t("imageAbsent")}</p>
         ) : error ? (
@@ -67,24 +80,53 @@ function ImageSide({
   );
 }
 
-export default function ImagePreview({ images }: { images: Preview[] }) {
+export default function ImagePreview({
+  images,
+  options,
+  onOptionsChange,
+}: {
+  images: Preview[];
+  options: ImagePreviewOptions;
+  onOptionsChange: (options: ImagePreviewOptions) => void;
+}) {
   const { t } = useTranslation();
-  const [actualSize, setActualSize] = useState(false);
+  const { actualSize, background } = options;
   return (
-    <div className="image-previews">
+    <div className="image-previews" data-background={background}>
       <div className="image-preview-tools">
         <span>{t("imagePreviews", { count: images.length })}</span>
-        <div className="segmented" aria-label={t("imageScale")}>
-          <button type="button" aria-pressed={!actualSize} onClick={() => setActualSize(false)}>
+        <label className="image-preview-background">
+          {t("imageBackground")}
+          <select
+            value={background}
+            onChange={(event) =>
+              onOptionsChange({ ...options, background: event.target.value as typeof background })
+            }
+          >
+            <option value="checkerboard">{t("imageCheckerboard")}</option>
+            <option value="light">{t("imageLightBackground")}</option>
+            <option value="dark">{t("imageDarkBackground")}</option>
+          </select>
+        </label>
+        <div className="segmented" role="group" aria-label={t("imageScale")}>
+          <button
+            type="button"
+            aria-pressed={!actualSize}
+            onClick={() => onOptionsChange({ ...options, actualSize: false })}
+          >
             {t("imageFit")}
           </button>
-          <button type="button" aria-pressed={actualSize} onClick={() => setActualSize(true)}>
+          <button
+            type="button"
+            aria-pressed={actualSize}
+            onClick={() => onOptionsChange({ ...options, actualSize: true })}
+          >
             {t("imageActualSize")}
           </button>
         </div>
       </div>
       {images.map((image) => (
-        <section className="image-preview" key={`${image.originalPath ?? ""}:${image.path}`}>
+        <section className="image-preview" key={JSON.stringify([image.originalPath, image.path])}>
           <h2>{image.originalPath ? `${image.originalPath} → ${image.path}` : image.path}</h2>
           <div className="image-sides">
             <ImageSide

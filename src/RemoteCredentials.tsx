@@ -164,14 +164,12 @@ export default function RemoteCredentials({
       setLoading(true);
       const items = await git.credentialTargets(path, remote);
       if (requestVersion.current !== version) return;
+      const retained = items.find((item) => item.destination === destination);
       setTargets(items);
-      setDestination(
-        items.find((item) => item.destination === destination)?.destination ??
-          items[0]?.destination ??
-          "",
-      );
+      setDestination(retained?.destination ?? items[0]?.destination ?? "");
+      if (!retained) setUsername("");
       setHelperChoice(null);
-      setHelperSaved(true);
+      setHelperSaved(!!retained);
     } catch (reason) {
       if (requestVersion.current === version) setError(errorMessage(reason));
     } finally {
@@ -398,7 +396,7 @@ export default function RemoteCredentials({
         )}
         {!loading && remote && !target && (
           <button type="button" className="plain-button" onClick={() => setRetry(retry + 1)}>
-            {t("refresh")}
+            {t("reloadRefs")}
           </button>
         )}
         {forget && <p role="status">{t("credentialForgetConfirm", { username })}</p>}

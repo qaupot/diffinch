@@ -33,7 +33,7 @@ function fixture(t) {
 test("committed notices pass without accessing Cargo, node_modules, or the network", (t) => {
   const f = fixture(t);
   const state = checkNotices(f.root);
-  assert.equal(state.npmPackages, 5);
+  assert.equal(state.npmPackages, 24);
   assert.ok(state.cargoPackages > 400);
 });
 

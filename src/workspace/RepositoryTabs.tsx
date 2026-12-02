@@ -28,12 +28,14 @@ type Drag = {
 
 export default function RepositoryTabs({
   tabs,
+  changeCounts,
   activePath,
   onSelect,
   onClose,
   onReorder,
 }: {
   tabs: RepositoryTab[];
+  changeCounts?: ReadonlyMap<RepositoryTab, number>;
   activePath: string | null;
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
@@ -193,50 +195,63 @@ export default function RepositoryTabs({
 
   return (
     <div ref={list} className="repository-tab-list" data-reordering={dragging !== null}>
-      {tabs.map(({ snapshot: { path, name } }) => (
-        <div
-          key={path}
-          className={`repository-tab${path === activePath ? " selected" : ""}`}
-          data-repository-path={path}
-          data-dragging={dragging === path}
-          data-drop-side={target?.path === path ? target.side : undefined}
-        >
-          <button
-            ref={path === activePath ? activeTab : undefined}
-            className="tab-select"
-            aria-pressed={path === activePath}
-            aria-description={tabs.length > 1 ? t("reorderRepository") : undefined}
-            aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
-            title={tabs.length > 1 ? `${path}\n${t("reorderRepository")}` : path}
-            data-reorderable={tabs.length > 1}
-            onPointerDown={(event) => startDrag(event, path)}
-            onPointerMove={moveDrag}
-            onPointerUp={finishDrag}
-            onPointerCancel={stopDrag}
-            onLostPointerCapture={stopDrag}
-            onDragStart={(event) => event.preventDefault()}
-            onKeyDown={(event) => reorderWithKey(event, path)}
-            onClick={(event) => {
-              if (suppressClick.current && event.detail !== 0) {
-                suppressClick.current = false;
-                return;
-              }
-              onSelect(path);
-            }}
+      {tabs.map((tab) => {
+        const { path, name, status } = tab.snapshot;
+        const count = changeCounts?.get(tab) ?? status.files.length;
+        const description = [
+          count > 0 ? t(count === 1 ? "oneFileChanged" : "filesChanged", { count }) : "",
+          tabs.length > 1 ? t("reorderRepository") : "",
+        ].filter(Boolean);
+        return (
+          <div
+            key={path}
+            className={`repository-tab${path === activePath ? " selected" : ""}`}
+            data-repository-path={path}
+            data-dragging={dragging === path}
+            data-drop-side={target?.path === path ? target.side : undefined}
           >
-            <FolderGit2 size={14} />
-            <span className="truncate">{name}</span>
-          </button>
-          <button
-            className="tab-close icon-button"
-            aria-label={t("closeRepository", { name })}
-            title={t("closeRepository", { name: path })}
-            onClick={() => onClose(path)}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      ))}
+            <button
+              ref={path === activePath ? activeTab : undefined}
+              className="tab-select"
+              aria-pressed={path === activePath}
+              aria-description={description.join(" ") || undefined}
+              aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"
+              title={[path, ...description].join("\n")}
+              data-reorderable={tabs.length > 1}
+              onPointerDown={(event) => startDrag(event, path)}
+              onPointerMove={moveDrag}
+              onPointerUp={finishDrag}
+              onPointerCancel={stopDrag}
+              onLostPointerCapture={stopDrag}
+              onDragStart={(event) => event.preventDefault()}
+              onKeyDown={(event) => reorderWithKey(event, path)}
+              onClick={(event) => {
+                if (suppressClick.current && event.detail !== 0) {
+                  suppressClick.current = false;
+                  return;
+                }
+                onSelect(path);
+              }}
+            >
+              <FolderGit2 size={14} />
+              <span className="truncate">{name}</span>
+              {count > 0 && (
+                <span className="tab-change-count" aria-hidden="true">
+                  {count}
+                </span>
+              )}
+            </button>
+            <button
+              className="tab-close icon-button"
+              aria-label={t("closeRepository", { name })}
+              title={t("closeRepository", { name: path })}
+              onClick={() => onClose(path)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        );
+      })}
       <span className="visually-hidden" role="status">
         {announcement}
       </span>

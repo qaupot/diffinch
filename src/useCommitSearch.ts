@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { errorMessage, type LocalizedMessage } from "./i18n";
 import { git, type CommitSearch, type SearchCommit, type Snapshot } from "./lib/git";
 
@@ -36,10 +36,21 @@ export function useCommitSearch(
   matchCase: boolean,
   composing: boolean,
   onSelect: (commit: SearchCommit | null) => void,
+  selected: SearchCommit | null,
+  active: boolean,
 ) {
-  const [result, setResult] = useState<CommitSearch | null>(null);
-  const [error, setError] = useState<LocalizedMessage | null>(null);
-  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<{
+    key: string;
+    requestKey: string;
+    data: CommitSearch;
+  } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [stoppedQuery, setStoppedQuery] = useState<string | null>(null);
+  const running = useRef<{ controller: AbortController; timer: number } | null>(null);
+  const scope = useRef<string | null>(null);
+  const completed = useRef<string | null>(null);
+  const text = query.trim();
+  const queryKey = JSON.stringify([repo.path, text, matchCase]);
   // Ref changes can add matches or change reference labels. Working-tree edits
   // should not restart a full-history scan or clear the selected result.
   const historyKey = JSON.stringify([
@@ -49,7 +60,24 @@ export function useCommitSearch(
     repo.tags.map(({ name, tip }) => [name, tip]),
     repo.stashes.map(({ id, tip }) => [id, tip]),
   ]);
+  const requestKey = JSON.stringify([queryKey, historyKey, attempt]);
+  const visit = useMemo(() => ({ requestKey, active, composing }), [requestKey, active, composing]);
+  const [failure, setFailure] = useState<{
+    visit: typeof visit;
+    message: LocalizedMessage;
+  } | null>(null);
+  const error = failure?.visit === visit ? failure.message : null;
+  // Retain matches while refreshing, but invalidate their completion before
+  // effects run. Successful requests remain reusable across tab/IME changes.
+  const pending =
+    active &&
+    !!text &&
+    !composing &&
+    stoppedQuery !== queryKey &&
+    result?.requestKey !== requestKey &&
+    !error;
   const select = useEffectEvent(onSelect);
+  const selectedId = useEffectEvent(() => selected?.id);
   const search = useEffectEvent((text: string, caseSensitive: boolean, signal: AbortSignal) =>
     repo.path
       ? git.searchCommits(repo.path, text, "all", caseSensitive, signal)
@@ -57,12 +85,24 @@ export function useCommitSearch(
   );
 
   useEffect(() => {
-    setResult(null);
-    setError(null);
-    select(null);
-    const text = query.trim();
-    setPending(!!text && !composing);
-    if (!text || composing) return;
+    const changedQuery = scope.current !== queryKey;
+    if (changedQuery) {
+      scope.current = queryKey;
+      completed.current = null;
+      setStoppedQuery(null);
+      setResult(null);
+      setFailure(null);
+      select(null);
+    }
+    if (
+      !active ||
+      !text ||
+      composing ||
+      (!changedQuery && stoppedQuery === queryKey) ||
+      completed.current === requestKey
+    ) {
+      return;
+    }
 
     const controller = new AbortController();
     const { signal } = controller;
@@ -70,19 +110,40 @@ export function useCommitSearch(
       try {
         const next = await search(text, matchCase, signal);
         if (signal.aborted) return;
-        setResult(next);
-        select(next.commits[0] ?? null);
+        completed.current = requestKey;
+        setResult({ key: queryKey, requestKey, data: next });
+        const id = selectedId();
+        select(next.commits.find((commit) => commit.id === id) ?? next.commits[0] ?? null);
       } catch (error) {
-        if (!signal.aborted) setError(errorMessage(error));
+        if (!signal.aborted) setFailure({ visit, message: errorMessage(error) });
       } finally {
-        if (!signal.aborted) setPending(false);
+        if (running.current?.controller === controller) running.current = null;
       }
     }, 250);
+    running.current = { controller, timer };
     return () => {
       controller.abort();
       window.clearTimeout(timer);
+      if (running.current?.controller === controller) running.current = null;
     };
-  }, [repo.path, historyKey, query, matchCase, composing]);
+  }, [queryKey, requestKey, visit, text, matchCase, composing, active, stoppedQuery]);
 
-  return { result, error, pending };
+  return {
+    result: result?.key === queryKey ? result.data : null,
+    error,
+    pending,
+    stopped: stoppedQuery === queryKey,
+    cancel: () => {
+      const current = running.current;
+      if (!current) return;
+      current.controller.abort();
+      window.clearTimeout(current.timer);
+      running.current = null;
+      setStoppedQuery(queryKey);
+    },
+    refresh: () => {
+      setStoppedQuery(null);
+      setAttempt((value) => value + 1);
+    },
+  };
 }

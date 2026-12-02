@@ -8,11 +8,13 @@ export default function GitModal({
   onClose,
   children,
   className,
+  descriptionId,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
+  descriptionId?: string;
 }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -31,6 +33,7 @@ export default function GitModal({
         onClose();
       }}
       aria-labelledby={titleId}
+      aria-describedby={descriptionId}
     >
       <div className="modal-title">
         <h2 id={titleId}>{title}</h2>

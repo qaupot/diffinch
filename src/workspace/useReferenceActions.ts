@@ -38,17 +38,19 @@ export function useReferenceActions({
       message: { key: "deleteBranchDescription", values: { name: item.name } },
       label: "deleteBranch",
       destructive: true,
-      action: { kind: "deleteBranch", name: item.name },
+      action: { kind: "deleteBranch", name: item.name, tip: item.tip },
     });
   }
 
   function deleteTag(name: string) {
+    const tag = repo.tags.find((item) => item.name === name);
+    if (!tag) return;
     ask({
       title: "deleteTagQuestion",
       message: { key: "deleteTagDescription", values: { name } },
       label: "deleteTag",
       destructive: true,
-      action: { kind: "deleteTag", name },
+      action: { kind: "deleteTag", name, objectId: tag.objectId },
     });
   }
 

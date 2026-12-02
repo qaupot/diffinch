@@ -1,4 +1,9 @@
 export const repositoryToolMessages = {
+  loadingRepositoryTools: [
+    "Inspecting repository tools",
+    "저장소 도구 확인 중",
+    "リポジトリツールを確認中",
+  ],
   submodules: ["Submodules", "서브모듈", "サブモジュール"],
   subtrees: ["Subtrees", "서브트리", "サブツリー"],
   lfs: ["Git LFS", "Git LFS", "Git LFS"],

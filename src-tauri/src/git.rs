@@ -12,6 +12,7 @@ mod extensions;
 mod external_tools;
 mod file_history;
 mod images;
+mod inspection;
 mod model;
 mod process;
 mod push_hooks;
@@ -29,14 +30,15 @@ mod worktrees;
 
 pub use credential_accounts::{CredentialAccount, CredentialAccountRequest};
 pub use credentials::{CredentialTarget, CredentialUpdate};
+pub use diff::DiffRequest;
 pub use extensions::{ToolKind, ToolState};
 pub use file_history::{FileInspectionRequest, FileInspectionResult};
+pub use inspection::{RepositoryInspectionRequest, RepositoryInspectionResult};
 #[cfg(test)]
-pub use model::Action;
+pub use model::{Action, DiffOptions};
 pub use model::{
-    AuthorPlan, Comparison, Conflict, Diff, DiffOptions, DiscardPlan, GitActionRequest,
-    HistoryPage, HistoryPageRequest, RebasePlan, RemoteRefKind, RemoteRefs, SigningPrompt,
-    SigningResponse, Snapshot, WorkingState,
+    AuthorPlan, Conflict, Diff, DiscardPlan, GitActionRequest, HistoryPage, HistoryPageRequest,
+    RebasePlan, RemoteRefKind, RemoteRefs, SigningPrompt, SigningResponse, Snapshot, WorkingState,
 };
 pub use process::{
     check_operation, operation_cancellation, with_operation, Cancellation, Transfer,

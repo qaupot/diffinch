@@ -1,4 +1,4 @@
-use super::{bytes_to_os, model::FileChange, process::execute, Repo, Result};
+use super::{bytes_to_os, diff::file_pathspecs, model::FileChange, process::execute, Repo, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::{
     collections::{HashMap, HashSet},
@@ -90,7 +90,12 @@ impl Repo {
         for file in files {
             let paths = Self::file_paths(&file.id)?;
             for path in Self::change_paths(file, &paths, !stage) {
-                selected.insert(PathBuf::from(path), stage && file.worktree == 'D');
+                // A conflicted path remains unmerged in status even after its
+                // working file has been replaced by a directory.
+                selected.insert(
+                    PathBuf::from(path),
+                    stage && (file.worktree == 'D' || file.conflict),
+                );
             }
         }
         if selected.is_empty() {
@@ -100,8 +105,8 @@ impl Repo {
             .keys()
             .flat_map(|p| p.ancestors().skip(1))
             .collect();
-        // A Git index cannot hold both a file and one of its children. Refuse
-        // an update that would implicitly replace another staged entry.
+        // A parent/child update must not silently replace an unselected staged
+        // or unmerged entry.
         for file in status.iter().filter(|f| f.index != '.' || f.conflict) {
             let paths = Self::file_paths(&file.id)?;
             for (i, path) in Self::change_paths(file, &paths, true).iter().enumerate() {
@@ -120,17 +125,18 @@ impl Repo {
         }
 
         let mut pathspecs = Vec::new();
-        for (path, deleting) in &selected {
+        for (path, exclude_children) in &selected {
             let bytes = path.as_os_str().as_encoded_bytes();
-            if *deleting {
-                // Adding a selected child already stages the file's removal.
-                // Otherwise exclude the replacement directory's contents.
-                if parents.contains(path.as_path()) {
-                    continue;
+            if *exclude_children {
+                // Match the removed file itself, not its replacement directory.
+                // Keep it explicit: adding a child does not remove unmerged
+                // stages for the parent, and excluding the directory would also
+                // exclude any children the user deliberately selected.
+                for pattern in file_pathspecs(&[path.as_os_str().to_owned()])? {
+                    pathspecs.extend_from_slice(pattern.as_encoded_bytes());
+                    pathspecs.push(0);
                 }
-                pathspecs.extend_from_slice(b":(exclude,literal)");
-                pathspecs.extend_from_slice(bytes);
-                pathspecs.extend_from_slice(b"/\0");
+                continue;
             }
             pathspecs.extend_from_slice(b":(literal)");
             pathspecs.extend_from_slice(bytes);

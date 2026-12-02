@@ -14,6 +14,7 @@ const file = (path: string, index: string, worktree: string): FileChange => ({
   id: path,
   path,
   originalPath: null,
+  historyPath: path,
   index,
   worktree,
   conflict: false,
@@ -183,8 +184,8 @@ export const demo: Snapshot = {
     { id: "stash@{1}", tip: "8e5c74a", subject: "On main: experiment with note colors" },
   ],
   tags: [
-    { name: "v0.1.0", tip: "953e1ba" },
-    { name: "v0.1.0-preview", tip: "6b27a90" },
+    { name: "v0.1.0", tip: "953e1ba", objectId: "953e1ba" },
+    { name: "v0.1.0-preview", tip: "6b27a90", objectId: "6b27a90" },
   ],
   remotes: [{ name: "origin", url: "https://github.com/example/fieldnotes.git" }],
   operation: null,
@@ -378,7 +379,7 @@ export function demoAction(snapshot: Snapshot, action: Action): Snapshot {
     if (action.kind === "createTag") {
       if (snapshot.tags.some(({ name }) => name === action.name))
         throw { key: "tagExists" } satisfies LocalizedMessage;
-      return { ...snapshot, tags: [...snapshot.tags, { name: action.name, tip }] };
+      return { ...snapshot, tags: [...snapshot.tags, { name: action.name, tip, objectId: tip }] };
     }
     if (snapshot.branches.some(({ name, remote }) => name === action.name && !remote))
       throw { key: "branchExists" } satisfies LocalizedMessage;
@@ -395,7 +396,9 @@ export function demoAction(snapshot: Snapshot, action: Action): Snapshot {
   }
   if (action.kind === "deleteBranch") {
     const branch = snapshot.branches.find((item) => !item.remote && item.name === action.name);
-    if (!branch || branch.current) throw { key: "missingBranch", detail: action.name };
+    if (!branch || branch.tip !== action.tip)
+      throw { key: "staleBranch" } satisfies LocalizedMessage;
+    if (branch.current) throw { key: "missingBranch", detail: action.name };
     const upstream = snapshot.branches.find((item) => item.name === branch.upstream);
     const base = upstream?.tip ?? snapshot.status.head;
     if (!base || !reachableCommits(snapshot.commits, [base]).has(branch.tip)) {
@@ -404,6 +407,11 @@ export function demoAction(snapshot: Snapshot, action: Action): Snapshot {
     return { ...snapshot, branches: snapshot.branches.filter((item) => item !== branch) };
   }
   if (action.kind === "deleteTag") {
+    if (
+      !snapshot.tags.some((tag) => tag.name === action.name && tag.objectId === action.objectId)
+    ) {
+      throw { key: "staleTag" } satisfies LocalizedMessage;
+    }
     return { ...snapshot, tags: snapshot.tags.filter((tag) => tag.name !== action.name) };
   }
   if (action.kind === "dropStash") {

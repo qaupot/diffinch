@@ -1,11 +1,13 @@
 use super::{
+    bytes_to_os,
     model::{PushLease, RemoteRef, RemoteRefKind, RemoteRefs, Status},
     process::{execute, Output},
-    refs::validate_oid,
+    refs::{reference_text, validate_oid},
     string, trim_line, GitError, Repo, Result,
 };
 use std::{
     collections::hash_map::DefaultHasher,
+    ffi::OsString,
     hash::{BuildHasher, Hash, Hasher, RandomState},
     process::Command,
 };
@@ -45,7 +47,7 @@ impl Repo {
         else {
             return Ok(None);
         };
-        let upstream = self.text([
+        let upstream = self.ref_text([
             "for-each-ref",
             "--format=%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)",
             &format!("refs/heads/{branch}"),
@@ -129,7 +131,7 @@ impl Repo {
         Ok(())
     }
 
-    fn remote_config_values(&self, remote: &str, key: &str) -> Result<Vec<String>> {
+    fn remote_config_values(&self, remote: &str, key: &str) -> Result<Vec<OsString>> {
         let mut git = self.command();
         git.args([
             "config",
@@ -141,11 +143,13 @@ impl Repo {
         if output.truncated {
             return Err("tooMuchData".into());
         }
-        Ok(output
+        // These values control transport commands and refspecs. Preserve their
+        // bytes when forwarding them to Git, never their lossy display text.
+        output
             .bytes
             .split_inclusive(|byte| *byte == 0)
-            .map(|value| string(value.strip_suffix(&[0]).unwrap_or(value)))
-            .collect())
+            .map(|value| bytes_to_os(value.strip_suffix(&[0]).unwrap_or(value)))
+            .collect()
     }
 
     // get-url already applied Git's rewrite rules. Hand Git a fresh token so
@@ -195,7 +199,8 @@ impl Repo {
             }
             probe.args(["--all", "--", remote]);
             let output = execute(probe, &[], None)?;
-            if !output.truncated && trim_line(&output.bytes) == url.as_bytes() {
+            let resolved = output.bytes.strip_suffix(b"\n").unwrap_or(&output.bytes);
+            if !output.truncated && resolved == url.as_bytes() {
                 let mut git = configure(remote, true);
                 git.arg(subcommand);
                 return Ok(ReviewedCommand {
@@ -222,7 +227,9 @@ impl Repo {
                 continue;
             }
             for value in self.remote_config_values(remote, field)? {
-                git.args(["-c", &format!("remote.{alias}.{field}={value}")]);
+                let mut setting = OsString::from(format!("remote.{alias}.{field}="));
+                setting.push(value);
+                git.arg("-c").arg(setting);
             }
         }
         let hooks = if operation == ReviewedOperation::List {
@@ -239,7 +246,11 @@ impl Repo {
     }
 
     pub(super) fn tracked_remote(&self, remote: &str) -> Result<()> {
-        if self.text(["remote"])?.lines().any(|name| name == remote) {
+        if self
+            .ref_text(["remote"])?
+            .lines()
+            .any(|name| name == remote)
+        {
             Ok(())
         } else {
             Err(GitError::new("missingRemote", remote))
@@ -259,7 +270,9 @@ impl Repo {
         if output.truncated {
             return Err("tooMuchData".into());
         }
-        let urls = trim_line(&output.bytes);
+        // Git writes binary stdout on Windows as well. Only its final LF is
+        // a separator; stripping a URL's own CR would change its identity.
+        let urls = output.bytes.strip_suffix(b"\n").unwrap_or(&output.bytes);
         Ok((!urls.is_empty() && !urls.contains(&b'\n')).then(|| urls.to_vec()))
     }
 
@@ -276,7 +289,7 @@ impl Repo {
         if output.truncated {
             return Err("tooMuchData".into());
         }
-        let refs = string(&output.bytes)
+        let refs = reference_text(&output.bytes)?
             .lines()
             .filter_map(|line| {
                 let (tip, reference) = line.split_once('\t')?;
@@ -488,6 +501,209 @@ mod tests {
         assert!(repo
             .remote_refs("origin", RemoteRefKind::Tag)
             .is_err_and(|error| error.key == "pathEncoding"));
+    }
+
+    #[test]
+    fn terminal_carriage_returns_cannot_alias_a_reviewed_push_destination() {
+        use crate::git::tests::{bare_remote, commit_file};
+        use std::fs;
+
+        for source in ["url", "pushurl", "rewrite"] {
+            for suffix in ["\r", "\r\r"] {
+                let (dir, repo) = repo();
+                let remote = bare_remote();
+                let url = remote.path().to_str().unwrap();
+                let initial = commit_file(&repo, "notes", "Initial", "Initial");
+                repo.run(["remote", "add", "origin", url]).unwrap();
+                repo.run(["push", "--set-upstream", "origin", "HEAD:refs/heads/main"])
+                    .unwrap();
+                repo.run(["push", "origin", "HEAD:refs/tags/reviewed"])
+                    .unwrap();
+                commit_file(&repo, "notes", "Unpublished", "Unpublished");
+                let lease = repo.snapshot().unwrap().push_lease.unwrap();
+                let listed = repo.remote_refs("origin", RemoteRefKind::Tag).unwrap();
+                let changed = format!("{url}{suffix}");
+                if source == "rewrite" {
+                    repo.run(["remote", "set-url", "origin", "reviewed:"])
+                        .unwrap();
+                    repo.run(["config", &format!("url.{changed}.insteadOf"), "reviewed:"])
+                        .unwrap();
+                } else {
+                    repo.run(["config", &format!("remote.origin.{source}"), &changed])
+                        .unwrap();
+                }
+                let git_dir = repo.git_dir().unwrap();
+                let config = fs::read(git_dir.join("config")).unwrap();
+                let index = fs::read(git_dir.join("index")).unwrap();
+                let work = fs::read(dir.path().join("notes")).unwrap();
+
+                // Git emits LF even on Windows. A preceding CR belongs to the
+                // destination, not a platform-specific output terminator.
+                assert_eq!(
+                    repo.run(["remote", "get-url", "--push", "--all", "origin"])
+                        .unwrap()
+                        .bytes,
+                    format!("{changed}\n").as_bytes(),
+                );
+                assert_eq!(repo.remote_push_url("origin").unwrap(), changed);
+                let next = repo.snapshot().unwrap().push_lease.unwrap();
+                assert_eq!(next.destination, push_destination(&changed));
+                assert_ne!(next.destination, lease.destination);
+                assert!(repo
+                    .force_push(lease)
+                    .is_err_and(|error| error.key == "stalePushLease"));
+                assert!(repo
+                    .delete_remote_ref(
+                        "origin",
+                        RemoteRefKind::Tag,
+                        "reviewed",
+                        &initial,
+                        &listed.destination,
+                    )
+                    .is_err_and(|error| error.key == "stalePushDestination"));
+
+                assert_eq!(fs::read(git_dir.join("config")).unwrap(), config);
+                assert_eq!(fs::read(git_dir.join("index")).unwrap(), index);
+                assert_eq!(fs::read(dir.path().join("notes")).unwrap(), work);
+                for reference in ["refs/heads/main", "refs/tags/reviewed"] {
+                    assert_eq!(
+                        repo.text(["-C", url, "rev-parse", reference]).unwrap(),
+                        initial,
+                    );
+                }
+                assert_eq!(
+                    repo.text(["rev-parse", "refs/remotes/origin/main"])
+                        .unwrap(),
+                    initial,
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_push_keeps_receive_command_bytes_without_lossy_substitution() {
+        use crate::git::tests::{bare_remote, commit_file};
+        use std::{
+            ffi::{OsStr, OsString},
+            fs,
+            os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+        };
+
+        let (dir, repo) = repo();
+        let remote = bare_remote();
+        let url = remote.path().to_str().unwrap();
+        commit_file(&repo, "notes", "Initial", "Initial");
+        repo.run(["remote", "add", "origin", url]).unwrap();
+        repo.run(["push", "--set-upstream", "origin", "HEAD:refs/heads/main"])
+            .unwrap();
+        let git_dir = repo.git_dir().unwrap();
+        let receiver = git_dir.join("test receiver");
+        fs::write(
+            &receiver,
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> .git/receiver-calls\nshift\nexec git receive-pack \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&receiver, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut calls = Vec::new();
+        for (index, value) in [b"receiver \xff".as_slice(), "receiver \u{fffd}".as_bytes()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut command = OsString::from("'");
+            command.push(&receiver);
+            command.push("' '");
+            command.push(OsStr::from_bytes(value));
+            command.push("'");
+            repo.run([
+                OsStr::new("config"),
+                OsStr::new("remote.origin.receivepack"),
+                &command,
+            ])
+            .unwrap();
+            let head = commit_file(&repo, "notes", &format!("Next {index}"), "Next");
+            let lease = repo.snapshot().unwrap().push_lease.unwrap();
+            let config = fs::read(git_dir.join("config")).unwrap();
+            let index = fs::read(git_dir.join("index")).unwrap();
+            let work = fs::read(dir.path().join("notes")).unwrap();
+
+            repo.force_push(lease).unwrap();
+
+            calls.extend_from_slice(value);
+            calls.push(b'\n');
+            assert_eq!(fs::read(git_dir.join("receiver-calls")).unwrap(), calls);
+            assert_eq!(fs::read(git_dir.join("config")).unwrap(), config);
+            assert_eq!(fs::read(git_dir.join("index")).unwrap(), index);
+            assert_eq!(fs::read(dir.path().join("notes")).unwrap(), work);
+            assert_eq!(
+                repo.text(["ls-remote", url, "refs/heads/main"]).unwrap(),
+                format!("{head}\trefs/heads/main")
+            );
+            assert_eq!(
+                repo.text(["rev-parse", "refs/remotes/origin/main"])
+                    .unwrap(),
+                head
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_push_never_runs_a_lossy_alias_of_a_missing_receive_command() {
+        use crate::git::tests::{bare_remote, commit_file};
+        use std::{
+            ffi::{OsStr, OsString},
+            fs,
+            os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+        };
+
+        let (dir, repo) = repo();
+        let remote = bare_remote();
+        let url = remote.path().to_str().unwrap();
+        let initial = commit_file(&repo, "notes", "Initial", "Initial");
+        repo.run(["remote", "add", "origin", url]).unwrap();
+        repo.run(["push", "--set-upstream", "origin", "HEAD:refs/heads/main"])
+            .unwrap();
+        let git_dir = repo.git_dir().unwrap();
+        let missing = git_dir.join(OsStr::from_bytes(b"receive \xff"));
+        let alias = git_dir.join("receive \u{fffd}");
+        fs::write(
+            &alias,
+            "#!/bin/sh\nprintf 'unexpected\\n' > .git/receiver-calls\nexec git receive-pack \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&alias, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = OsString::from("'");
+        command.push(&missing);
+        command.push("'");
+        repo.run([
+            OsStr::new("config"),
+            OsStr::new("remote.origin.receivepack"),
+            &command,
+        ])
+        .unwrap();
+        commit_file(&repo, "notes", "Unpublished", "Unpublished");
+        let lease = repo.snapshot().unwrap().push_lease.unwrap();
+        let config = fs::read(git_dir.join("config")).unwrap();
+        let index = fs::read(git_dir.join("index")).unwrap();
+        let work = fs::read(dir.path().join("notes")).unwrap();
+
+        assert!(repo.force_push(lease).is_err());
+
+        assert!(!git_dir.join("receiver-calls").exists());
+        assert_eq!(fs::read(git_dir.join("config")).unwrap(), config);
+        assert_eq!(fs::read(git_dir.join("index")).unwrap(), index);
+        assert_eq!(fs::read(dir.path().join("notes")).unwrap(), work);
+        assert_eq!(
+            repo.text(["ls-remote", url, "refs/heads/main"]).unwrap(),
+            format!("{initial}\trefs/heads/main")
+        );
+        assert_eq!(
+            repo.text(["rev-parse", "refs/remotes/origin/main"])
+                .unwrap(),
+            initial
+        );
     }
 
     #[test]

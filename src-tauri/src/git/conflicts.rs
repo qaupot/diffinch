@@ -117,7 +117,7 @@ fn conflict_text(output: Output) -> Result<String> {
 }
 
 pub(super) fn has_conflict_markers(text: &str, marker_size: usize) -> bool {
-    text.lines().any(|line| {
+    text.split(['\r', '\n']).any(|line| {
         let Some(&marker) = line.as_bytes().first() else {
             return false;
         };
@@ -136,7 +136,100 @@ mod tests {
     use crate::git::{
         model::Action,
         tests::{commit_file, repo},
+        OUTPUT_LIMIT,
     };
+
+    #[test]
+    fn conflict_results_reject_nul_without_changing_work_or_index() {
+        let (dir, repo) = repo();
+        commit_file(&repo, "notes.txt", "base\n", "Base");
+        repo.run(["switch", "-c", "topic"]).unwrap();
+        commit_file(&repo, "notes.txt", "incoming\n", "Incoming");
+        repo.run(["switch", "main"]).unwrap();
+        let head = commit_file(&repo, "notes.txt", "current\n", "Current");
+        assert!(repo.run(["merge", "--no-edit", "topic"]).is_err());
+        let id = repo.status().unwrap().files.remove(0).id;
+        let conflict = repo.conflict(&id).unwrap();
+        let index_path = repo.git_dir().unwrap().join("index");
+        let index = std::fs::read(&index_path).unwrap();
+        for (token, text, expected) in [
+            ("stale", "resolved\0hidden", "staleConflict"),
+            (
+                conflict.token.as_str(),
+                "resolved\0hidden",
+                "conflictResultNul",
+            ),
+            (
+                conflict.token.as_str(),
+                "<<<<<<< HEAD\n",
+                "unresolvedConflict",
+            ),
+        ] {
+            let error = repo
+                .action(Action::ResolveConflict {
+                    id: id.clone(),
+                    token: token.into(),
+                    text: text.into(),
+                })
+                .unwrap_err();
+            assert_eq!(error.key, expected);
+            assert_eq!(std::fs::read(&index_path).unwrap(), index);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                conflict.result
+            );
+            assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+        }
+    }
+
+    #[test]
+    fn conflict_results_accept_the_utf8_byte_limit_and_reject_one_more_byte() {
+        for character in ["a", "한", "😀"] {
+            let (dir, repo) = repo();
+            commit_file(&repo, "notes.txt", "base\n", "Base");
+            repo.run(["switch", "-c", "topic"]).unwrap();
+            commit_file(&repo, "notes.txt", "incoming\n", "Incoming");
+            repo.run(["switch", "main"]).unwrap();
+            let head = commit_file(&repo, "notes.txt", "current\n", "Current");
+            assert!(repo.run(["merge", "--no-edit", "topic"]).is_err());
+            let id = repo.status().unwrap().files.remove(0).id;
+            let conflict = repo.conflict(&id).unwrap();
+            let index_path = repo.git_dir().unwrap().join("index");
+            let index = std::fs::read(&index_path).unwrap();
+            let result = character.repeat(OUTPUT_LIMIT / character.len())
+                + &"a".repeat(OUTPUT_LIMIT % character.len());
+            assert_eq!(result.len(), OUTPUT_LIMIT);
+            let error = repo
+                .action(Action::ResolveConflict {
+                    id: id.clone(),
+                    token: conflict.token.clone(),
+                    text: format!("{result}a"),
+                })
+                .unwrap_err();
+            assert_eq!(error.key, "conflictResultTooLarge");
+            assert_eq!(std::fs::read(&index_path).unwrap(), index);
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                conflict.result
+            );
+            repo.action(Action::ResolveConflict {
+                id,
+                token: conflict.token,
+                text: result.clone(),
+            })
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("notes.txt")).unwrap(),
+                result
+            );
+            assert_eq!(
+                repo.run(["show", ":notes.txt"]).unwrap().bytes,
+                result.as_bytes()
+            );
+            assert!(repo.run(["ls-files", "-u"]).unwrap().bytes.is_empty());
+            assert_eq!(repo.text(["rev-parse", "HEAD"]).unwrap(), head);
+        }
+    }
 
     #[test]
     fn respects_custom_marker_sizes_and_rejects_changed_attributes() {
@@ -218,6 +311,53 @@ mod tests {
             );
             assert!(repo.run(["ls-files", "-u"]).unwrap().bytes.is_empty());
         }
+    }
+
+    #[test]
+    fn rejects_conflict_markers_after_cr_line_endings_without_changing_work() {
+        let (dir, repo) = repo();
+        commit_file(&repo, "notes.txt", "base\n", "Base");
+        repo.run(["switch", "-c", "topic"]).unwrap();
+        commit_file(&repo, "notes.txt", "incoming\n", "Incoming");
+        repo.run(["switch", "main"]).unwrap();
+        commit_file(&repo, "notes.txt", "current\n", "Current");
+        assert!(repo.run(["merge", "--no-edit", "topic"]).is_err());
+        let id = repo.status().unwrap().files.remove(0).id;
+        let path = dir.path().join("notes.txt");
+        let original = "Title\r=======\r<<<<<<< HEAD\rcurrent\r=======\rincoming\r>>>>>>> topic\r";
+        std::fs::write(&path, original).unwrap();
+        let conflict = repo.conflict(&id).unwrap();
+        let index_path = repo.git_dir().unwrap().join("index");
+        let index = std::fs::read(&index_path).unwrap();
+        for unresolved in [
+            original,
+            "prefix\r<<<<<<< HEAD\rcurrent\r",
+            "prefix\r||||||| base\rbase\r",
+            "prefix\rcurrent\r>>>>>>> topic\r",
+        ] {
+            assert!(repo
+                .action(Action::ResolveConflict {
+                    id: id.clone(),
+                    token: conflict.token.clone(),
+                    text: unresolved.into(),
+                })
+                .is_err_and(|error| error.key == "unresolvedConflict"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(std::fs::read(&index_path).unwrap(), index);
+        }
+        let resolved = "Title\r=======\rresolved\r";
+        repo.action(Action::ResolveConflict {
+            id,
+            token: conflict.token,
+            text: resolved.into(),
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), resolved);
+        assert_eq!(
+            repo.run(["show", ":notes.txt"]).unwrap().bytes,
+            resolved.as_bytes()
+        );
+        assert!(repo.run(["ls-files", "-u"]).unwrap().bytes.is_empty());
     }
 
     #[test]

@@ -3,7 +3,7 @@ import ContextMenuRow from "../ContextMenuRow";
 import WorktreesView from "../WorktreesView";
 import { useTranslation } from "../i18n";
 import { Archive, Cloud, Crosshair, GitBranch, KeyRound, Plus, Tag, X } from "../icons";
-import { dirname, type Action, type Branch, type Snapshot } from "../lib/git";
+import { repositoryParent, type Action, type Branch, type Snapshot } from "../lib/git";
 import type { View } from "./types";
 import type { ReferenceActions } from "./useReferenceActions";
 import type { WorkspaceDialogs } from "./useWorkspaceDialogs";
@@ -121,7 +121,7 @@ export default function RepositoryDetails({
               showModal("worktree", {
                 mode: "newBranch",
                 start: "HEAD",
-                parent: dirname(repo.path),
+                parent: repositoryParent(repo.path),
               })
             }
           >

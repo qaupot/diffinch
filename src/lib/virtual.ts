@@ -63,6 +63,8 @@ export function useVirtualRows(count: number, height: number, sticky = 0) {
     ref,
     measure,
     rowHeight,
+    firstVisible: Math.max(0, Math.min(count - 1, Math.floor(viewport.top / rowHeight))),
+    pageSize: Math.max(1, Math.floor((viewport.height - viewport.sticky) / rowHeight)),
     start,
     end,
     before: start * rowHeight,
