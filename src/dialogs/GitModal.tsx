@@ -9,12 +9,14 @@ export default function GitModal({
   children,
   className,
   descriptionId,
+  closeDisabled = false,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
   descriptionId?: string;
+  closeDisabled?: boolean;
 }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -30,14 +32,21 @@ export default function GitModal({
       className={className}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!closeDisabled) onClose();
       }}
       aria-labelledby={titleId}
       aria-describedby={descriptionId}
     >
       <div className="modal-title">
         <h2 id={titleId}>{title}</h2>
-        <button type="button" className="icon-button" title={t("close")} onClick={onClose}>
+        <button
+          type="button"
+          className="icon-button"
+          title={t("close")}
+          aria-label={t("close")}
+          disabled={closeDisabled}
+          onClick={onClose}
+        >
           <X size={17} />
         </button>
       </div>

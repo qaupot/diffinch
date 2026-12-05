@@ -309,3 +309,46 @@ copy to "b/new\tcopy.dat"`,
     expect(changedWords("x".repeat(3000), "y")).toEqual([[0, 3000]]);
   });
 });
+
+it.each(["cc", "combined"])(
+  "parses %s hunks without treating source lines as file headers",
+  (kind) => {
+    const patch = parsePatch(`diff --${kind} nested/file.ts
+--- a/nested/file.ts
++++ b/nested/file.ts
+@@@ -1,2 -4,2 +7,3 @@@
+--old
+ +from first parent
++ from second parent
++++ source starting with plus
+--- source starting with minus
+@@@ -9 -10 +11 @@@
+  shared
+`);
+    expect(patch.files[0].label).toBe("nested/file.ts");
+    expect(patch.files[0].hunks).toHaveLength(2);
+    expect(
+      patch.files[0].hunks[0].lines.map(({ kind, text, old, next }) => ({ kind, text, old, next })),
+    ).toEqual([
+      { kind: "delete", text: "old", old: 1 },
+      { kind: "insert", text: "from first parent", old: 2, next: 7 },
+      { kind: "insert", text: "from second parent", next: 8 },
+      { kind: "insert", text: "+ source starting with plus", next: 9 },
+      { kind: "delete", text: "- source starting with minus", old: 3 },
+    ]);
+    expect(patch.files[0].hunks[1].lines[0]).toMatchObject({ text: "shared", old: 9, next: 11 });
+    expect(patch.insertions).toBe(3);
+    expect(patch.deletions).toBe(2);
+  },
+);
+
+it("uses all parent prefix columns in octopus combined diffs", () => {
+  const patch = parsePatch(
+    "diff --combined x\n@@@@ -1 -2 -3 +4 @@@@\n  +added\n - removed\n   context\n",
+  );
+  expect(patch.files[0].hunks[0].lines.map(({ text }) => text)).toEqual([
+    "added",
+    "removed",
+    "context",
+  ]);
+});

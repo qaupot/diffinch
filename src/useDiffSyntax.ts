@@ -34,6 +34,7 @@ export function useDiffSyntax(files: PatchFile[], title: string, enabled: boolea
         stop();
       };
       worker.onerror = stop;
+      worker.onmessageerror = stop;
       timeout = window.setTimeout(stop, 2000);
       worker.postMessage({ files, title } satisfies SyntaxRequest);
     } catch {

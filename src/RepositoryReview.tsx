@@ -184,7 +184,11 @@ export default function RepositoryReview({
       <div className="repository-review-list">
         <header className="inspector-heading">
           <h2>{t(kind === "sync" ? "syncPreview" : "reflog")}</h2>
-          <button className="plain-button" onClick={timeline.retry}>
+          <button
+            className="plain-button"
+            disabled={!available || timeline.pending}
+            onClick={timeline.retry}
+          >
             {t("reviewRefresh")}
           </button>
         </header>
@@ -358,6 +362,7 @@ export default function RepositoryReview({
           </p>
         )}
         <DiffView
+          embedded
           active={active}
           title={entry ? entry.commit.subject || t("noSubject") : t("reviewSelect")}
           subtitle={entry?.commit.id}

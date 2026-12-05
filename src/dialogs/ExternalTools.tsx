@@ -14,6 +14,7 @@ export default function ExternalTools({ onClose }: { onClose: () => void }) {
   return (
     <GitModal title={t("externalTools")} onClose={onClose}>
       <form
+        className="modal-form"
         onSubmit={(event) => {
           event.preventDefault();
           saveEditor({

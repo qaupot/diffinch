@@ -72,6 +72,7 @@ export default function FileRow({
         <span
           className={`file-status code-${code === "?" ? "untracked" : code}`}
           title={status}
+          role="img"
           aria-label={status}
         >
           {code === "?" ? "U" : code}

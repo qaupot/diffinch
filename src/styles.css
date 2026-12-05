@@ -663,6 +663,9 @@ kbd {
   border-bottom: 1px solid var(--line-strong);
   background: var(--sidebar);
 }
+.repository-controls-host {
+  display: contents;
+}
 .repository-tab-controls {
   display: flex;
   align-items: center;
@@ -1894,7 +1897,7 @@ kbd {
   width: 38px;
   height: 38px;
 }
-.review-heading h1 {
+.review-heading :is(h1, h2) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3179,7 +3182,7 @@ dialog::backdrop {
   .review-heading .file-tile {
     display: none;
   }
-  .review-heading h1 {
+  .review-heading :is(h1, h2) {
     font-size: 0.875rem;
   }
   .inspector-heading {

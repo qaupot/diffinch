@@ -104,7 +104,12 @@ export function useRepositorySession() {
             ...current,
             slots,
             failedPaths: current.failedPaths.filter((failed) => failed !== snapshot.path),
-            activePath: closed ? current.activePath : current.activePath || snapshot.path,
+            activePath:
+              slots.length === 0
+                ? ""
+                : closed
+                  ? current.activePath
+                  : current.activePath || snapshot.path,
           };
         });
         return true;
@@ -182,7 +187,7 @@ export function useRepositorySession() {
     [],
   );
 
-  function closeTab(path: string) {
+  const closeTab = useCallback((path: string) => {
     closedDuringRestore.current?.add(path);
     setSession((current) => {
       const slots = current.slots.filter((slot) => slot.path !== path);
@@ -192,10 +197,13 @@ export function useRepositorySession() {
       return {
         ...current,
         slots,
-        activePath: current.activePath === path ? (next?.path ?? "") : current.activePath,
+        activePath:
+          current.activePath === path
+            ? (next?.path ?? (slots.length ? null : ""))
+            : current.activePath,
       };
     });
-  }
+  }, []);
 
   function reorderTab(path: string, targetPath: string, side: "before" | "after") {
     setSession((current) => {
@@ -210,10 +218,13 @@ export function useRepositorySession() {
     });
   }
 
-  function forgetWorktree(path: string) {
-    closeTab(path);
-    setRecents((current) => current.filter((item) => item !== path));
-  }
+  const forgetWorktree = useCallback(
+    (path: string) => {
+      closeTab(path);
+      setRecents((current) => current.filter((item) => item !== path));
+    },
+    [closeTab],
+  );
 
   return {
     tabs,

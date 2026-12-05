@@ -44,7 +44,7 @@ export default function RepositoryTools({
     branch: string,
   ) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, bytes } = useTranslation();
   const [module, setModule] = useState({ url: "", path: "", branch: "" });
   const [tree, setTree] = useState<Subtree>(emptyTree);
   const [operation, setOperation] = useState<SubtreeOperation>("add");
@@ -432,8 +432,7 @@ export default function RepositoryTools({
                       </span>
                     </div>
                     <p className="tool-path">
-                      {file.size.toLocaleString()} B ·{" "}
-                      <code title={file.oid}>{file.oid.slice(0, 12)}</code>
+                      {bytes(file.size)} · <code title={file.oid}>{file.oid.slice(0, 12)}</code>
                     </p>
                   </article>
                 ))}

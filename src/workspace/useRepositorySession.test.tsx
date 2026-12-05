@@ -174,3 +174,27 @@ describe("repository sessions", () => {
     });
   });
 });
+
+it.each([true, false])(
+  "keeps restoration pending after the last loaded tab closes (success=%s)",
+  async (success) => {
+    localStorage.setItem(
+      "diffinch.session",
+      JSON.stringify({ paths: ["/a", "/b"], activePath: "/a" }),
+    );
+    const pending = deferred<ReturnType<typeof snapshot>>();
+    vi.mocked(git.snapshot).mockImplementation(async (path) =>
+      path === "/a" ? snapshot(path) : pending.promise,
+    );
+    const { result } = renderHook(useRepositorySession);
+    await waitFor(() => expect(result.current.tabs).toHaveLength(1));
+    act(() => result.current.closeTab("/a"));
+    expect(result.current.tabs).toHaveLength(0);
+    expect(result.current.activePath).toBeNull();
+    await act(async () => {
+      if (success) pending.resolve(snapshot("/b"));
+      else pending.reject(new Error("missing"));
+    });
+    expect(result.current.activePath).toBe(success ? "/b" : "");
+  },
+);

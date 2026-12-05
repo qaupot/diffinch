@@ -53,13 +53,17 @@ export function useCommitSearch(
   const queryKey = JSON.stringify([repo.path, text, matchCase]);
   // Ref changes can add matches or change reference labels. Working-tree edits
   // should not restart a full-history scan or clear the selected result.
-  const historyKey = JSON.stringify([
-    repo.status.head,
-    repo.status.branch,
-    repo.branches.map(({ name, remote, tip }) => [name, remote, tip]),
-    repo.tags.map(({ name, tip }) => [name, tip]),
-    repo.stashes.map(({ id, tip }) => [id, tip]),
-  ]);
+  const historyKey = useMemo(
+    () =>
+      JSON.stringify([
+        repo.status.head,
+        repo.status.branch,
+        repo.branches.map(({ name, remote, tip }) => [name, remote, tip]),
+        repo.tags.map(({ name, tip }) => [name, tip]),
+        repo.stashes.map(({ id, tip }) => [id, tip]),
+      ]),
+    [repo.status.head, repo.status.branch, repo.branches, repo.tags, repo.stashes],
+  );
   const requestKey = JSON.stringify([queryKey, historyKey, attempt]);
   const visit = useMemo(() => ({ requestKey, active, composing }), [requestKey, active, composing]);
   const [failure, setFailure] = useState<{

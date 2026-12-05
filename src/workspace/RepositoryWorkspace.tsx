@@ -1,5 +1,7 @@
 import {
   lazy,
+  memo,
+  type ComponentProps,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -8,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { version as appVersion } from "../../package.json";
 import BranchSidebar from "../BranchSidebar";
 import ConflictView, { type ConflictDrafts } from "../ConflictView";
@@ -114,13 +117,15 @@ const operationLabel = {
   revert: "operationRevert",
 } as const;
 
-export default function RepositoryWorkspace({
+function RepositoryWorkspace({
   tab,
   active,
   restoring,
   acceptRepo,
   forgetWorktree,
-  repositoryTabs,
+  repositoryControls,
+  syncControls,
+  onActivate,
   recents,
   split,
   setLayout,
@@ -142,7 +147,9 @@ export default function RepositoryWorkspace({
   restoring: boolean;
   acceptRepo: (snapshot: Snapshot, message?: MessageKey, sourcePath?: string) => void;
   forgetWorktree: (path: string) => void;
-  repositoryTabs: React.ReactNode;
+  repositoryControls: HTMLElement | null;
+  syncControls: HTMLElement | null;
+  onActivate: (path: string) => void;
   recents: string[];
   split: boolean;
   setLayout: (split: boolean) => void;
@@ -259,6 +266,9 @@ export default function RepositoryWorkspace({
     },
     setNotice,
   });
+  useEffect(() => {
+    if (signing.prompt) onActivate(tab.snapshot.path);
+  }, [signing.prompt, onActivate, tab.snapshot.path]);
 
   const isEmpty = !repo.path;
   const graphChangesVisible =
@@ -351,6 +361,7 @@ export default function RepositoryWorkspace({
   }) {
     if (inFlight.current) return;
     let snapshot = repo.path ? repo : graphRepo;
+    let hidden = hiddenBranches;
     const target =
       targetBranch ?? (label === "HEAD" ? repo.branches.find((item) => item.current) : undefined);
     if (target && hiddenBranches.includes(branchRef(target))) {
@@ -358,6 +369,7 @@ export default function RepositoryWorkspace({
       const revealed = await changeBranchVisibility([target], true);
       if (!revealed || visit !== navigation.current) return;
       snapshot = revealed.snapshot;
+      hidden = revealed.hidden;
     }
     navigate("history");
     if (
@@ -365,7 +377,7 @@ export default function RepositoryWorkspace({
       snapshot.hasOlderCommits &&
       historyDepth.current < historyLimit
     ) {
-      const extended = await extendHistory(historyLimit, snapshot, id);
+      const extended = await extendHistory(historyLimit, snapshot, id, hidden);
       if (!extended || viewRef.current !== "history") return;
       snapshot = extended;
     }
@@ -626,72 +638,74 @@ export default function RepositoryWorkspace({
         onSettings={showSettings}
       />
 
-      {active && (
-        <div className="repository-tabs">
-          <div className="repository-tab-controls" role="group" aria-label={t("openRepositories")}>
-            {repositoryTabs}
-            <PopupMenu
-              open={menu === "repo"}
-              onOpenChange={(open) =>
-                setMenu((current) => (open ? "repo" : current === "repo" ? null : current))
-              }
-              label={t("addRepository")}
-              className="repository-add"
-              buttonClassName="icon-button"
-              panelClassName="repo-menu"
-              trigger={<Plus size={17} />}
-            >
-              <button disabled={busy} onClick={() => openRepo("open")}>
-                <Folder size={15} />
-                {t("openRepository")}
-                <span className="menu-shortcut">{shortcut}O</span>
-              </button>
-              <button disabled={busy} onClick={() => showModal("clone")}>
-                <ArrowDown size={15} />
-                {t("cloneRepository")}
-              </button>
-              <button disabled={busy} onClick={() => openRepo("init")}>
-                <Plus size={15} />
-                {t("initRepository")}
-              </button>
-              {recents.length > 0 && (
-                <>
-                  <div className="menu-label">{t("recentRepositories")}</div>
-                  {recents.map((path) => (
-                    <button
-                      key={path}
-                      disabled={busy}
-                      title={path}
-                      onClick={() => openRepo("open", path)}
-                    >
-                      <FolderGit2 size={15} />
-                      <span className="truncate">{repositoryName(path)}</span>
-                    </button>
-                  ))}
-                </>
-              )}
-            </PopupMenu>
-          </div>
-          {!isEmpty && (
-            <SyncToolbar
-              repo={repo}
-              busy={busy}
-              menu={menu}
-              setMenu={setMenu}
-              openFind={openFind}
-              findFiles={findFiles}
-              action={action}
-              onPreview={(value) => {
-                setIncoming(value);
-                navigate("syncPreview");
-              }}
-              submitPush={submitPush}
-              submitForcePush={submitForcePush}
-              dialogs={dialogs}
-            />
-          )}
-        </div>
-      )}
+      {active &&
+        repositoryControls &&
+        createPortal(
+          <PopupMenu
+            open={menu === "repo"}
+            onOpenChange={(open) =>
+              setMenu((current) => (open ? "repo" : current === "repo" ? null : current))
+            }
+            label={t("addRepository")}
+            className="repository-add"
+            buttonClassName="icon-button"
+            panelClassName="repo-menu"
+            trigger={<Plus size={17} />}
+          >
+            <button disabled={busy} onClick={() => openRepo("open")}>
+              <Folder size={15} />
+              {t("openRepository")}
+              <span className="menu-shortcut">{shortcut}O</span>
+            </button>
+            <button disabled={busy} onClick={() => showModal("clone")}>
+              <ArrowDown size={15} />
+              {t("cloneRepository")}
+            </button>
+            <button disabled={busy} onClick={() => openRepo("init")}>
+              <Plus size={15} />
+              {t("initRepository")}
+            </button>
+            {recents.length > 0 && (
+              <>
+                <div className="menu-label">{t("recentRepositories")}</div>
+                {recents.map((path) => (
+                  <button
+                    key={path}
+                    disabled={busy}
+                    title={path}
+                    onClick={() => openRepo("open", path)}
+                  >
+                    <FolderGit2 size={15} />
+                    <span className="truncate">{repositoryName(path)}</span>
+                  </button>
+                ))}
+              </>
+            )}
+          </PopupMenu>,
+          repositoryControls,
+        )}
+      {active &&
+        syncControls &&
+        !isEmpty &&
+        createPortal(
+          <SyncToolbar
+            repo={repo}
+            busy={busy}
+            menu={menu}
+            setMenu={setMenu}
+            openFind={openFind}
+            findFiles={findFiles}
+            action={action}
+            onPreview={(value) => {
+              setIncoming(value);
+              navigate("syncPreview");
+            }}
+            submitPush={submitPush}
+            submitForcePush={submitForcePush}
+            dialogs={dialogs}
+          />,
+          syncControls,
+        )}
 
       {operation && (
         <div className="operation-bar">
@@ -1179,9 +1193,13 @@ export default function RepositoryWorkspace({
             cloneRepository={cloneRepository}
             setNotice={setNotice}
           />
+          {toolsVisible && <ExternalTools onClose={() => setToolsVisible(false)} />}
         </OperationContext>
       )}
-      {toolsVisible && <ExternalTools onClose={() => setToolsVisible(false)} />}
     </div>
   );
 }
+
+export default memo(function MemoizedWorkspace(props: ComponentProps<typeof RepositoryWorkspace>) {
+  return <RepositoryWorkspace {...props} />;
+});

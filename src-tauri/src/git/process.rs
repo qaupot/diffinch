@@ -22,7 +22,7 @@ struct CancelState {
 
 impl Cancellation {
     pub fn cancel(&self) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         state.cancelled = true;
         for listener in state.listeners.drain(..).filter_map(|weak| weak.upgrade()) {
             let _ = listener.send(());
@@ -30,13 +30,16 @@ impl Cancellation {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.state.lock().unwrap().cancelled
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cancelled
     }
 
     // Dropping the sender unsubscribes a finished command. An operation may
     // start its next command just as the caller cancels it.
     pub fn wake_on_cancel(&self, sender: &Arc<mpsc::Sender<()>>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.cancelled {
             let _ = sender.send(());
         } else {
@@ -381,6 +384,7 @@ pub fn operation_cancellation() -> Option<Arc<Cancellation>> {
 fn read_progress(mut input: impl Read, report: &dyn Fn(u8)) -> io::Result<Output> {
     let mut bytes = Vec::new();
     let mut line = Vec::new();
+    let mut truncated = false;
     let mut buffer = [0u8; 4096];
     let mut last = None;
     loop {
@@ -388,6 +392,7 @@ fn read_progress(mut input: impl Read, report: &dyn Fn(u8)) -> io::Result<Output
         if count == 0 {
             break;
         }
+        truncated |= count > OUTPUT_LIMIT - bytes.len();
         bytes.extend_from_slice(&buffer[..count.min(OUTPUT_LIMIT - bytes.len())]);
         for &byte in &buffer[..count] {
             if matches!(byte, b'\r' | b'\n') {
@@ -403,10 +408,7 @@ fn read_progress(mut input: impl Read, report: &dyn Fn(u8)) -> io::Result<Output
             }
         }
     }
-    Ok(Output {
-        truncated: bytes.len() == OUTPUT_LIMIT,
-        bytes,
-    })
+    Ok(Output { truncated, bytes })
 }
 
 fn transfer_percent(line: &[u8]) -> Option<u8> {
@@ -431,4 +433,17 @@ fn transfer_percent(line: &[u8]) -> Option<u8> {
         .parse::<u8>()
         .ok()
         .filter(|percent| *percent <= 100)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn progress_output_is_truncated_only_after_the_limit() {
+        for size in [OUTPUT_LIMIT - 1, OUTPUT_LIMIT, OUTPUT_LIMIT + 1] {
+            let output = read_progress(vec![b'x'; size].as_slice(), &|_| {}).unwrap();
+            assert_eq!(output.truncated, size > OUTPUT_LIMIT);
+            assert_eq!(output.bytes.len(), size.min(OUTPUT_LIMIT));
+        }
+    }
 }

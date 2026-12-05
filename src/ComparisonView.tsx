@@ -377,7 +377,7 @@ export default function ComparisonView({
           />
           {t("compareMergeBase")}
         </label>
-        <button className="primary-button" disabled={comparing}>
+        <button className="primary-button" disabled={comparing || !base.trim() || !target.trim()}>
           {t(comparing ? "working" : "compare")}
         </button>
         {comparing && (
@@ -505,6 +505,7 @@ export default function ComparisonView({
           </div>
         </aside>
         <DiffView
+          embedded
           active={active}
           title={current ? basename(current.path) : t("compare")}
           subtitle={

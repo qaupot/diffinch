@@ -215,6 +215,20 @@ impl Repo {
     fn optional_config(&self, args: &[&str]) -> Result<String> {
         let mut git = self.command();
         git.arg("config").args(args);
-        execute(git, &[1], None).map(|out| string(trim_line(&out.bytes)))
+        let out = execute(git, &[1], None)?;
+        if out.truncated {
+            return Err("tooMuchData".into());
+        }
+        Ok(string(trim_line(&out.bytes)))
+    }
+
+    fn optional_reference_config(&self, key: &str) -> Result<String> {
+        let mut git = self.command();
+        git.args(["config", "--get", key]);
+        let out = execute(git, &[1], None)?;
+        if out.truncated {
+            return Err("tooMuchData".into());
+        }
+        Ok(refs::reference_text(trim_line(&out.bytes))?.to_owned())
     }
 }

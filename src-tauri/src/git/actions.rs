@@ -147,6 +147,10 @@ impl Repo {
                 if has_conflict_markers(&text, conflict.marker_size) {
                     return Err("unresolvedConflict".into());
                 }
+                let path = self.conflict_path(&id)?;
+                std::fs::create_dir_all(path.parent().ok_or("invalidGitPath")?)
+                    .map_err(conflict_io)?;
+                // Recheck after creation: never write through a replaced parent.
                 std::fs::write(self.conflict_path(&id)?, text).map_err(conflict_io)?;
                 self.set_files_staged(&[id], true)?;
                 "conflictResolved"
@@ -210,8 +214,11 @@ impl Repo {
                 if prompt.is_some() {
                     return Err("inAppSigningUnavailable".into());
                 }
-                git.arg("commit")
-                    .arg(if sign { "--gpg-sign" } else { "--no-gpg-sign" });
+                git.arg("commit").arg("--cleanup=verbatim").arg(if sign {
+                    "--gpg-sign"
+                } else {
+                    "--no-gpg-sign"
+                });
                 if amend.is_some() {
                     git.arg("--amend");
                 }
@@ -275,9 +282,8 @@ impl Repo {
             Action::Push => {
                 let status = self.status()?;
                 let branch = status.branch.ok_or("pushDetached")?;
-                let remote =
-                    self.optional_config(&["--get", &format!("branch.{branch}.remote")])?;
-                let target = self.optional_config(&["--get", &format!("branch.{branch}.merge")])?;
+                let remote = self.optional_reference_config(&format!("branch.{branch}.remote"))?;
+                let target = self.optional_reference_config(&format!("branch.{branch}.merge"))?;
                 if status.upstream.is_none()
                     || remote.is_empty()
                     || !target.starts_with("refs/heads/")

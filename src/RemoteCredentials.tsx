@@ -404,7 +404,7 @@ export default function RemoteCredentials({
           {supported && target.storage === "configured" && (
             <button
               type="button"
-              className={`plain-button credential-forget${forget ? " danger" : ""}`}
+              className={`${forget ? "primary-button danger" : "plain-button"} credential-forget`}
               disabled={busy || helperChanged || !username.trim()}
               onClick={() => {
                 if (forget) void submit(true);

@@ -13,7 +13,7 @@ use std::{
         fd::AsRawFd,
         unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
 };
@@ -47,6 +47,7 @@ fn signer(repo: &Repo) -> Result<PathBuf> {
         .split(|&b| b == 0)
         .filter_map(|record| record.splitn(2, |&b| b == b'\n').nth(1))
         .next_back()
+        .filter(|program| !program.is_empty())
         .unwrap_or(b"gpg");
     let program = PathBuf::from(bytes_to_os(program)?);
     if program.as_os_str().as_encoded_bytes().contains(&b'/') {
@@ -79,14 +80,31 @@ fn quote(value: &[u8]) -> Vec<u8> {
     quoted
 }
 
+fn signing_directory(parent: Option<&Path>) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder
+        .prefix("diffinch-signing-")
+        .permissions(fs::Permissions::from_mode(0o700));
+    let directory = match parent {
+        Some(parent) => builder.tempdir_in(parent),
+        None => builder.tempdir(),
+    }
+    .map_err(io_error)?;
+    let wrapper = directory.path().join("sign");
+    fs::write(&wrapper, b"#!/bin/sh\nexit 1\n").map_err(io_error)?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+    let name = std::ffi::CString::new(wrapper.as_os_str().as_encoded_bytes())
+        .map_err(|_| "invalidGitPath")?;
+    if unsafe { libc::access(name.as_ptr(), libc::X_OK) } != 0 {
+        return Err(io_error(io::Error::last_os_error()));
+    }
+    Ok(directory)
+}
+
 impl Signing {
     pub(super) fn configure(repo: &Repo, git: &mut Command) -> Result<Self> {
-        let directory = tempfile::Builder::new()
-            .prefix("diffinch-signing-")
-            .tempdir()
-            .map_err(io_error)?;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
-            .map_err(io_error)?;
+        let directory =
+            signing_directory(None).or_else(|_| signing_directory(Some(&repo.git_dir()?)))?;
         let (server, client) = UnixStream::pair().map_err(io_error)?;
         let fd = client.as_raw_fd();
         let mut script = b"#!/bin/sh\numask 077\ndirectory=".to_vec();
@@ -179,8 +197,9 @@ printf '[GNUPG:] SIG_CREATED \n' >&2
             let payload = self.read_file("payload")?;
             let arguments = self.read_file("arguments")?;
             let args = arguments
+                .strip_suffix(&[0])
+                .unwrap_or(&arguments)
                 .split(|&b| b == 0)
-                .filter(|arg| !arg.is_empty())
                 .map(bytes_to_os)
                 .collect::<Result<Vec<_>>>()?;
             let mut retry = false;
@@ -374,6 +393,21 @@ mod tests {
         sync::{mpsc, Arc, Mutex},
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn empty_signer_settings_use_the_default_program() {
+        let (_dir, repo) = repo();
+        repo.run(["config", "--local", "gpg.program", "gpg"])
+            .unwrap();
+        let Ok(expected) = signer(&repo) else {
+            return;
+        };
+        repo.run(["config", "--local", "gpg.program", ""]).unwrap();
+        assert_eq!(signer(&repo).unwrap(), expected);
+        repo.run(["config", "--local", "gpg.openpgp.program", ""])
+            .unwrap();
+        assert_eq!(signer(&repo).unwrap(), expected);
+    }
 
     fn commit() -> Action {
         Action::Commit {

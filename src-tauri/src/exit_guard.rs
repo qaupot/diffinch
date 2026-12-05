@@ -36,12 +36,13 @@ pub fn app_exit(app: AppHandle, guard: State<'_, ExitGuard>, request: ExitReques
     }
 }
 
-pub fn request_exit(app: &AppHandle) {
+pub fn request_exit(app: &AppHandle) -> bool {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = window.emit("request-exit", ());
+        return window.emit("request-exit", ()).is_ok();
     }
+    false
 }
 
 #[cfg(test)]

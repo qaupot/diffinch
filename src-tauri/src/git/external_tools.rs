@@ -18,6 +18,39 @@ pub enum EditorTarget {
     Change { id: String },
 }
 
+// Ordinary short paths work with editors that do not understand the extended
+// Windows namespace. Keep long/device paths intact and verify equivalent lookup.
+#[cfg(windows)]
+fn editor_argument(path: PathBuf) -> PathBuf {
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::{OsStrExt, OsStringExt},
+        path::{Component, Prefix},
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let candidate = match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::VerbatimDisk(_) => PathBuf::from(OsString::from_wide(&wide[4..])),
+            Prefix::VerbatimUNC(_, _) => {
+                let mut normal = vec![b'\\' as u16; 2];
+                normal.extend_from_slice(&wide[8..]);
+                PathBuf::from(OsString::from_wide(&normal))
+            }
+            _ => return path,
+        },
+        _ => return path,
+    };
+    if candidate.as_os_str().encode_wide().count() < 260
+        && candidate
+            .canonicalize()
+            .is_ok_and(|resolved| resolved == path)
+    {
+        candidate
+    } else {
+        path
+    }
+}
+
 impl Repo {
     fn editor_file(&self, file: impl AsRef<Path>) -> Result<PathBuf> {
         let file = file.as_ref();
@@ -49,6 +82,8 @@ impl Repo {
             }
         };
         let file = self.editor_file(file)?;
+        #[cfg(windows)]
+        let file = editor_argument(file);
         if editor.program.trim().is_empty()
             || editor.program.contains(['\0', '\n', '\r'])
             || editor.args.len() > 64
@@ -74,6 +109,8 @@ impl Repo {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
+        #[cfg(target_os = "macos")]
+        command.env("PATH", super::process::mac_git_path());
         let mut child = command
             .spawn()
             .map_err(|error| GitError::new("editorStartFailed", error))?;
@@ -212,6 +249,20 @@ fn editor_program(program: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn editors_receive_ordinary_paths_for_existing_short_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let nested = directory.path().join("nested/deeper");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("image.png");
+        std::fs::write(&file, b"test").unwrap();
+        let canonical = file.canonicalize().unwrap();
+        let argument = super::editor_argument(canonical.clone());
+        assert!(!argument.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(argument.canonicalize().unwrap(), canonical);
+    }
+
     use super::super::{
         tests::{commit_file, repo},
         Action,

@@ -17,6 +17,7 @@ vi.mock("../lib/git", async (original) => ({
   git: {
     chooseFolder: vi.fn(),
     init: vi.fn(),
+    clone: vi.fn(),
     action: vi.fn(),
     snapshot: vi.fn(),
     workingState: vi.fn(),
@@ -34,6 +35,7 @@ beforeEach(() => {
   vi.mocked(git.chooseFolder).mockReset().mockResolvedValue(null);
   vi.mocked(git.init).mockReset().mockResolvedValue(snapshot());
   vi.mocked(git.action).mockReset();
+  vi.mocked(git.clone).mockReset();
   vi.mocked(git.answerSigningPrompt).mockReset().mockResolvedValue(undefined);
   vi.mocked(git.cancelTransfer).mockClear();
   vi.mocked(git.fetch).mockReset();
@@ -740,4 +742,106 @@ it("keeps other remote errors in the original dialog", async () => {
   await act(() => result.current.operations.action({ kind: "publish", remote: "origin" }, true));
   expect(result.current.dialogs.modal).toBe("publish");
   expect(result.current.dialogs.modalError?.values?.detail).toBe("non-fast-forward");
+});
+
+it("keeps a consumed signing prompt disabled if cancelling verification fails", async () => {
+  const native = deferred<MessageKey>();
+  vi.mocked(git.action).mockReturnValueOnce(native.promise);
+  const { result } = setup();
+  let pending!: Promise<void>;
+  act(() => {
+    pending = result.current.operations.action({ ...commit, sign: true });
+  });
+  const [, , , , onPrompt] = vi.mocked(git.action).mock.calls[0];
+  act(() => onPrompt!({ promptId: 1, retry: false }));
+  await act(() => result.current.operations.signing.answer("passphrase"));
+  vi.mocked(git.cancelTransfer).mockRejectedValueOnce(new Error("cancel unavailable"));
+  await act(() => result.current.operations.signing.answer(null));
+  expect(result.current.operations.signing.prompt?.busy).toBe(true);
+  await act(() => result.current.operations.signing.answer("duplicate"));
+  expect(git.answerSigningPrompt).toHaveBeenCalledOnce();
+  await act(async () => {
+    native.resolve("commitCreated");
+    await pending;
+  });
+});
+
+it.each([true, false])(
+  "cancels a clone when its opener unmounts (already registered: %s)",
+  async (ready) => {
+    const native = deferred<Snapshot>();
+    vi.mocked(git.clone).mockReturnValueOnce(native.promise);
+    const { result, unmount, acceptRepo } = setup();
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.operations.cloneRepository({
+        url: "https://example.invalid/repo",
+        parent: "/parent",
+        name: "clone",
+      });
+    });
+    const [, , , id, progress] = vi.mocked(git.clone).mock.calls[0];
+    if (ready) act(() => progress!(0));
+    unmount();
+    if (!ready) act(() => progress!(0));
+    expect(git.cancelTransfer).toHaveBeenCalledWith(id);
+    await act(async () => {
+      native.resolve(snapshot("/clone"));
+      await pending;
+    });
+    expect(acceptRepo).not.toHaveBeenCalled();
+  },
+);
+
+it("opens a created worktree using its returned path and saved branch visibility", async () => {
+  const updated = snapshot();
+  const path = "C:\\parent\\created";
+  updated.worktrees = [
+    {
+      path,
+      head: updated.status.head,
+      branch: "topic",
+      main: false,
+      current: false,
+      bare: false,
+      locked: null,
+      prunable: null,
+    },
+  ];
+  localStorage.setItem(`diffinch.branches:${path}`, JSON.stringify(["refs/heads/hidden"]));
+  vi.mocked(git.action).mockResolvedValueOnce("worktreeCreated");
+  vi.mocked(git.snapshot).mockResolvedValueOnce(updated).mockResolvedValueOnce(snapshot(path));
+  const { result, acceptRepo } = setup();
+  await act(() =>
+    result.current.operations.action({
+      kind: "createWorktree",
+      parent: "C:/alias",
+      name: "created",
+      mode: "newBranch",
+      branch: "topic",
+      start: "HEAD",
+    }),
+  );
+  expect(git.snapshot).toHaveBeenLastCalledWith(path, undefined, ["refs/heads/hidden"]);
+  expect(acceptRepo).toHaveBeenCalledWith(snapshot(path), "worktreeCreated", "/repository");
+});
+
+it("keeps newly revealed branches when an older history closure falls back after a cursor mismatch", async () => {
+  localStorage.setItem("diffinch.branches:/repository", JSON.stringify(["refs/heads/topic"]));
+  const { result } = setup();
+  const previousExtend = result.current.repository.extendHistory;
+  const revealed = snapshot();
+  revealed.historyCursor = { roots: ["a".repeat(40)], next: "b".repeat(40) };
+  revealed.hasOlderCommits = true;
+  vi.mocked(git.snapshot).mockResolvedValueOnce(revealed);
+  let visible!: { snapshot: Snapshot; hidden: string[] } | null;
+  await act(async () => {
+    visible = await result.current.repository.updateBranchVisibility([]);
+  });
+  expect(result.current.repository.diffRevision).toBe(1);
+  vi.mocked(git.historyPage).mockResolvedValueOnce({ commits: [], nextCommit: null });
+  vi.mocked(git.snapshot).mockResolvedValueOnce(snapshot());
+  await act(() => previousExtend(320, visible!.snapshot, undefined, visible!.hidden));
+  expect(git.snapshot).toHaveBeenLastCalledWith("/repository", 320, []);
+  expect(result.current.repository.diffRevision).toBe(2);
 });

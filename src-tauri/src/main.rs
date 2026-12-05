@@ -39,7 +39,7 @@ impl GitGate {
                     .0
                     .waiters
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|error| error.into_inner())
                     .drain(..)
                     .filter_map(|weak| weak.upgrade())
                 {
@@ -291,17 +291,8 @@ async fn fetch_repository(
     progress: Channel<u8>,
 ) -> CommandResult<&'static str> {
     with_transfer(&app, id, progress, async |cancelled, progress| {
-        repo_worker(app.clone(), path, move |repo| {
-            let report = |percent| {
-                let _ = progress.send(percent);
-            };
-            repo.fetch(
-                prune,
-                Some(&Transfer {
-                    cancelled: &cancelled,
-                    progress: &report,
-                }),
-            )
+        controlled_repo_worker(app.clone(), path, cancelled, progress, move |repo| {
+            repo.fetch(prune, None)
         })
         .await
     })
@@ -579,8 +570,9 @@ fn main() {
         .on_window_event(|window, event| {
             if window.label() == "main" && window.state::<exit_guard::ExitGuard>().intercept() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    exit_guard::request_exit(window.app_handle());
+                    if exit_guard::request_exit(window.app_handle()) {
+                        api.prevent_close();
+                    }
                 }
             }
         })
@@ -588,9 +580,9 @@ fn main() {
         .expect("Diffinch could not launch")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if app.state::<exit_guard::ExitGuard>().intercept() {
+                if app.state::<exit_guard::ExitGuard>().intercept() && exit_guard::request_exit(app)
+                {
                     api.prevent_exit();
-                    exit_guard::request_exit(app);
                 }
             }
         });

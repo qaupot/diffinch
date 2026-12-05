@@ -140,6 +140,8 @@ export const messages = {
   imageCheckerboard: ["Checkerboard", "체크무늬", "チェック柄"],
   imageLightBackground: ["Light", "밝게", "明るい"],
   imageDarkBackground: ["Dark", "어둡게", "暗い"],
+  imageKibibytes: ["{count} KiB", "{count} KiB", "{count} KiB"],
+  imageMebibytes: ["{count} MiB", "{count} MiB", "{count} MiB"],
   imageBytes: ["{count} bytes", "{count}바이트", "{count} バイト"],
   imageTooLarge: [
     "Image exceeds the 10 MiB preview limit.",

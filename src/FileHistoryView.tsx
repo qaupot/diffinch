@@ -218,7 +218,9 @@ export default function FileHistoryView({
       {catalog.error && (
         <p className="tool-error" role="alert">
           {t(catalog.error.key, catalog.error.values)}{" "}
-          <button onClick={catalog.retry}>{t("retryFileInspection")}</button>
+          <button type="button" className="plain-button" onClick={catalog.retry}>
+            {t("retryFileInspection")}
+          </button>
         </p>
       )}
       <div className="file-history-columns">
@@ -302,7 +304,9 @@ export default function FileHistoryView({
           {history.error && (
             <p role="alert">
               {t(history.error.key, history.error.values)}{" "}
-              <button onClick={history.retry}>{t("retryFileInspection")}</button>
+              <button type="button" className="plain-button" onClick={history.retry}>
+                {t("retryFileInspection")}
+              </button>
             </p>
           )}
           {history.data && !commits.length && <p>{t("noFileHistory")}</p>}
@@ -559,6 +563,7 @@ function FileRevisionDetails({
           inert={mode !== "diff"}
         >
           <DiffView
+            embedded
             active={active && mode === "diff"}
             title={revision.path}
             subtitle={`${revision.shortId} · ${revision.subject || t("noSubject")}`}
@@ -595,6 +600,8 @@ function FileRevisionDetails({
             <p className="tool-error" role="alert">
               {t(blame.error.key, blame.error.values)}{" "}
               <button
+                type="button"
+                className="plain-button"
                 onClick={() => {
                   if (lineJump.current) lineInputRef.current?.focus({ preventScroll: true });
                   blame.retry();

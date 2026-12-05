@@ -8,6 +8,7 @@ const workers: FakeWorker[] = [];
 class FakeWorker {
   onmessage?: (event: { data: SyntaxLine[] }) => void;
   onerror?: () => void;
+  onmessageerror?: () => void;
   postMessage = vi.fn();
   terminate = vi.fn();
   constructor() {
@@ -76,12 +77,13 @@ it("cancels pending work while hidden and starts a new attempt on return", () =>
   expect(workers[1].terminate).toHaveBeenCalled();
 });
 
-it.each(["timeout", "error"])(
+it.each(["timeout", "error", "messageerror"])(
   "leaves plain text after a worker %s and ignores late results",
   (failure) => {
     const { result } = setup();
     act(() => {
       if (failure === "timeout") vi.advanceTimersByTime(2000);
+      else if (failure === "messageerror") workers[0].onmessageerror!();
       else workers[0].onerror!();
     });
     expect(workers[0].terminate).toHaveBeenCalled();

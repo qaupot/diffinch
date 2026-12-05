@@ -57,7 +57,7 @@ export default function SigningPassphrase({
           </p>
         )}
         <div className="modal-actions">
-          <button type="button" onClick={() => answer(null)}>
+          <button type="button" className="plain-button" onClick={() => answer(null)}>
             {t("cancel")}
           </button>
           <button type="submit" className="primary-button" disabled={busy}>

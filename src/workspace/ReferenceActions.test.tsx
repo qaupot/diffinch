@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { git, type Action, type RemoteRefs, type Snapshot } from "../lib/git";
 import { deferred, fileChange, snapshot } from "../test/fixtures";
 import RepositoryWorkspace from "./RepositoryWorkspace";
@@ -61,6 +61,17 @@ function repository() {
   return repo;
 }
 
+const portalHosts: HTMLElement[] = [];
+afterEach(() => {
+  for (const host of portalHosts.splice(0)) host.remove();
+});
+function portalHost() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  portalHosts.push(host);
+  return host;
+}
+
 async function setup(repo: Snapshot = repository(), restoring = false, recents: string[] = []) {
   const action = vi.spyOn(git, "action").mockResolvedValue("tagCreated");
   const acceptRepo = vi.fn();
@@ -73,7 +84,9 @@ async function setup(repo: Snapshot = repository(), restoring = false, recents: 
         restoring={restoring}
         acceptRepo={acceptRepo}
         forgetWorktree={vi.fn()}
-        repositoryTabs={null}
+        repositoryControls={portalHost()}
+        syncControls={portalHost()}
+        onActivate={() => {}}
         recents={recents}
         split={false}
         setLayout={vi.fn()}
@@ -395,7 +408,9 @@ it("opens the branch sections and folds each slash-delimited path independently"
   await setup(repo);
   expect(branchGroup("Local", true)).toBeTruthy();
   expect(branchGroup("Remote", true)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Show main in the commit graph" })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Show main in the commit graph · Current branch" }),
+  ).toBeTruthy();
   expect(
     screen.queryByRole("button", { name: "Show feature/sidebar in the commit graph" }),
   ).toBeNull();
@@ -615,7 +630,7 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: /^Source commit,/ }));
   fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
   fireEvent.click(
-    within(screen.getByRole("region", { name: "Commit graph" })).getByRole("button", {
+    within(screen.getByRole("region", { name: "Commit graph" })).getByRole("menuitem", {
       name: menu,
     }),
   );
@@ -935,7 +950,7 @@ it("keeps a tall graph context menu inside the window at the pointer's edge", as
   await screen.findByRole("region", { name: "Commit graph" });
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   fireEvent.contextMenu(row, { clientX: 0, clientY: innerHeight - 1 });
-  const panel = screen.getByRole("button", { name: "Copy commit title" }).parentElement!;
+  const panel = screen.getByRole("menuitem", { name: "Copy commit title" }).parentElement!;
   const rect = vi.spyOn(panel, "getBoundingClientRect");
   rect.mockReturnValue(new DOMRect(0, 0, 214, 480));
   fireEvent(window, new Event("resize"));
@@ -961,9 +976,9 @@ it.each(["success", "failure"] as const)(
     await screen.findByRole("region", { name: "Commit graph" });
     const row = screen.getByRole("button", { name: /^Saved work,/ });
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit title" }));
     fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
-    fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
     await screen.findByText("Commit SHA copied");
     await act(async () =>
       outcome === "success" ? first.resolve() : first.reject(new Error("old clipboard failure")),
@@ -972,7 +987,7 @@ it.each(["success", "failure"] as const)(
     expect(screen.queryByRole("alert")).toBeNull();
 
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit title" }));
     expect(screen.queryByText("Commit SHA copied")).toBeNull();
     action.mockRejectedValueOnce({ key: "gitOutput", detail: "newest operation failure" });
     fireEvent.click(screen.getByRole("button", { name: "Changes1" }));
@@ -1006,18 +1021,18 @@ it("copies the graph commit's title and SHA separately and reports clipboard fai
   await screen.findByRole("region", { name: "Commit graph" });
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit title" }));
   expect(writeText).toHaveBeenLastCalledWith(commit.subject);
   expect(await screen.findByText("Commit title copied")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
-  fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
   expect(writeText).toHaveBeenLastCalledWith(commit.id);
   expect(await screen.findByText("Commit SHA copied")).toBeTruthy();
 
   writeText.mockRejectedValueOnce(new Error("Permission denied"));
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole("button", { name: "Copy commit title" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit title" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Couldn’t copy the commit title.\nSaved work",
   );
@@ -1163,7 +1178,7 @@ it("copies the complete commit message verbatim and recovers from read and clipb
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   const copyMessage = () => {
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
   };
   copyMessage();
   expect(screen.queryByText("Commit message copied")).toBeNull();
@@ -1210,12 +1225,12 @@ it.each(
     await screen.findByRole("region", { name: "Commit graph" });
     const row = screen.getByRole("button", { name: /^Saved work,/ });
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
     const content = write?.mock.calls[0][0][0].getType("text/plain");
     const abandoned = content && expect(content).rejects.toMatchObject({ name: "AbortError" });
     if (next === "copy") {
       fireEvent.contextMenu(row);
-      fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
       await screen.findByText("Commit SHA copied");
     } else if (next === "operation") {
       action.mockRejectedValueOnce({ key: "gitOutput", detail: "new operation failure" });
@@ -1255,7 +1270,7 @@ it("starts a deferred clipboard write during the click and reports a later messa
   await screen.findByRole("region", { name: "Commit graph" });
   const row = screen.getByRole("button", { name: /^Saved work,/ });
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
   expect(write).toHaveBeenCalledTimes(1);
   expect(screen.queryByText("Commit message copied")).toBeNull();
   const content = write.mock.calls[0][0][0].getType("text/plain");
@@ -1274,7 +1289,7 @@ it("starts a deferred clipboard write during the click and reports a later messa
 
   read.mockRejectedValueOnce({ key: "gitOutput", detail: "deferred message unavailable" });
   fireEvent.contextMenu(row);
-  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
   expect((await screen.findByRole("alert")).textContent).toContain("deferred message unavailable");
 });
 
@@ -1291,7 +1306,7 @@ it("handles a message-read rejection even when clipboard permission was denied f
   fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
   await screen.findByRole("region", { name: "Commit graph" });
   fireEvent.contextMenu(screen.getByRole("button", { name: /^Saved work,/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
   expect((await screen.findByRole("alert")).textContent).toContain(
     "Couldn’t copy the commit message.",
   );
@@ -1357,7 +1372,9 @@ it.each(["tag", "branch"] as const)(
     expand(kind === "tag" ? "Tags 1" : "Branch folder feature");
     const openDelete = () => {
       fireEvent.contextMenu(
-        screen.getByRole("button", { name: `Show ${name} in the commit graph` }),
+        screen.getByRole("button", {
+          name: `Show ${name} in the commit graph`,
+        }),
       );
       fireEvent.click(
         screen.getByRole("menuitem", { name: `${kind === "tag" ? label : "Delete"} ${name}` }),
@@ -1417,7 +1434,7 @@ it.each(deletions)(
     const graph = within(screen.getByRole("region", { name: "Commit graph" }));
     expect(graph.queryByRole("button", { name: "Delete main" })).toBeNull();
     expect(graph.queryByRole("button", { name: "Delete origin/main" })).toBeNull();
-    fireEvent.click(graph.getByRole("button", { name: remove }));
+    fireEvent.click(graph.getByRole("menuitem", { name: remove }));
     expect(action).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: confirm }));
     await waitFor(() =>
@@ -1475,7 +1492,9 @@ it.each(deletions)(
     fireEvent.click(screen.getByRole("button", { name: section }));
     await screen.findByRole("heading", { name: section, level: 1 });
     const target = screen
-      .getAllByRole("button", { name: `Show ${name} in the commit graph` })
+      .getAllByRole("button", {
+        name: `Show ${name} in the commit graph${name === "main" ? " · Current branch" : ""}`,
+      })
       .at(-1)!
       .closest(".detail-row")!;
     fireEvent.contextMenu(target, { clientX: 700, clientY: 200 });
@@ -1545,7 +1564,9 @@ it.each([false, true])(
     const region = within(screen.getByRole("region", { name: "Branches" }));
     for (const name of ["main", ...(busy ? ["feature/sidebar", "origin/main"] : [])]) {
       fireEvent.contextMenu(
-        region.getByRole("button", { name: `Show ${name} in the commit graph` }),
+        region.getByRole("button", {
+          name: `Show ${name} in the commit graph${name === "main" ? " · Current branch" : ""}`,
+        }),
       );
       expect(screen.queryByRole("menu")).toBeNull();
     }
@@ -1582,7 +1603,7 @@ it.each(["sidebar", "details", "history"])(
       fireEvent.change(screen.getByRole("combobox", { name: "Branch for actions" }), {
         target: { value: "remote/origin/main" },
       });
-      fireEvent.click(screen.getByRole("button", { name: "Delete origin/main" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete origin/main" }));
     } else {
       if (surface === "details") {
         fireEvent.click(screen.getByRole("button", { name: "Branches" }));

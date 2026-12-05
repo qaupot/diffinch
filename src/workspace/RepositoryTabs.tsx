@@ -83,7 +83,8 @@ export default function RepositoryTabs({
   function previewDrop() {
     const current = drag.current;
     const container = list.current;
-    if (!current || !container) return;
+    if (!current || !container) return false;
+    const previousScroll = container.scrollLeft;
     const bounds = container.getBoundingClientRect();
     const inside =
       current.x >= bounds.left &&
@@ -110,11 +111,12 @@ export default function RepositoryTabs({
     setTarget((previous) =>
       previous?.path === next?.path && previous?.side === next?.side ? previous : next,
     );
+    return container.scrollLeft !== previousScroll;
   }
 
   function autoScroll() {
-    previewDrop();
-    if (drag.current) drag.current.frame = requestAnimationFrame(autoScroll);
+    if (drag.current) drag.current.frame = undefined;
+    if (previewDrop() && drag.current) drag.current.frame = requestAnimationFrame(autoScroll);
   }
 
   function startDrag(event: PointerEvent<HTMLButtonElement>, path: string) {
@@ -144,10 +146,10 @@ export default function RepositoryTabs({
       current.moved = true;
       suppressClick.current = true;
       setDragging(current.path);
-      current.frame = requestAnimationFrame(autoScroll);
     }
     event.preventDefault();
-    previewDrop();
+    const scrolling = previewDrop();
+    if (scrolling && current.frame === undefined) current.frame = requestAnimationFrame(autoScroll);
   }
 
   function reorder(path: string, destination: DropTarget) {

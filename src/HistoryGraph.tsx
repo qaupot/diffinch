@@ -388,6 +388,10 @@ export default function HistoryGraph({
       setMenu(null);
       return;
     }
+    menuPanel.current?.querySelectorAll("button").forEach((item) => {
+      item.setAttribute("role", "menuitem");
+      item.tabIndex = -1;
+    });
     menuPanel.current
       ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
       ?.focus({ preventScroll: true });
@@ -505,6 +509,7 @@ export default function HistoryGraph({
               disabled={!selectedCommit}
               title={t("commitActions")}
               aria-label={t("commitActions")}
+              aria-haspopup="menu"
               aria-expanded={!!menu && active && hasMenuCommit}
               onClick={(event) =>
                 menu ? setMenu(null) : selectedId && openMenu(selectedId, event.currentTarget)
@@ -515,6 +520,32 @@ export default function HistoryGraph({
             {active && menu && menuCommit && (
               <div
                 ref={menuPanel}
+                role="menu"
+                aria-label={t("commitActions")}
+                onKeyDown={(event) => {
+                  if (
+                    event.defaultPrevented ||
+                    isComposing(event.nativeEvent) ||
+                    !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)
+                  )
+                    return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const items = [
+                    ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      "button:not(:disabled)",
+                    ),
+                  ];
+                  const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                  const next =
+                    event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? items.length - 1
+                        : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) %
+                          items.length;
+                  items[next]?.focus();
+                }}
                 className={`dropdown graph-menu${menu.point ? " graph-menu-context" : ""}`}
                 onFocusCapture={(event) => {
                   focusedControl.current = { element: event.target, scope: focusScope };
@@ -755,7 +786,7 @@ export default function HistoryGraph({
         </label>
       </div>
 
-      <p id={`${id}-keyboard-help`} className="sr-only">
+      <p id={`${id}-keyboard-help`} className="visually-hidden">
         {t("graphRowsKeyboardHelp")}
       </p>
       <div

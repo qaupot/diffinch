@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { errorMessage, type LocalizedMessage } from "../i18n";
 import { git, native } from "../lib/git";
+import { preferences } from "../lib/preferences";
 
 type CloseTarget = { kind: "tab"; path: string } | { kind: "app" };
 
@@ -28,19 +29,27 @@ export function useExitGuard(
       );
     }
   }, []);
-  function blockRunningOperation(path?: string) {
-    const blocked = path === undefined ? running.current.values().next().value : path;
-    if (blocked === undefined || !running.current.has(blocked)) return false;
-    pendingClose.current = null;
-    setTarget(null);
-    setError({ key: "closeOperationRunning", values: { path: blocked } });
-    revealOperation?.(blocked);
-    return true;
-  }
+  const blockRunningOperation = useCallback(
+    (path?: string) => {
+      const blocked = path === undefined ? running.current.values().next().value : path;
+      if (blocked === undefined || !running.current.has(blocked)) return false;
+      pendingClose.current = null;
+      setTarget(null);
+      setError({ key: "closeOperationRunning", values: { path: blocked } });
+      revealOperation?.(blocked);
+      return true;
+    },
+    [revealOperation],
+  );
   async function exit() {
     if (exiting.current || blockRunningOperation()) return;
     exiting.current = true;
     try {
+      await preferences.flush().catch(() => {});
+      if (blockRunningOperation()) {
+        exiting.current = false;
+        return;
+      }
       await git.appExit({ kind: "confirm" });
     } catch (error) {
       exiting.current = false;
@@ -85,6 +94,16 @@ export function useExitGuard(
       window.removeEventListener("beforeunload", warn);
     };
   }, []);
+  const requestCloseTab = useCallback(
+    (path: string, close = closeTab) => {
+      if (blockRunningOperation(path)) return;
+      if (dirty.current.has(path)) {
+        pendingClose.current = () => close(path);
+        setTarget({ kind: "tab", path });
+      } else close(path);
+    },
+    [blockRunningOperation, closeTab],
+  );
   return {
     target,
     error,
@@ -95,13 +114,7 @@ export function useExitGuard(
       pendingClose.current = null;
       setTarget(null);
     },
-    closeTab: (path: string, close = closeTab) => {
-      if (blockRunningOperation(path)) return;
-      if (dirty.current.has(path)) {
-        pendingClose.current = () => close(path);
-        setTarget({ kind: "tab", path });
-      } else close(path);
-    },
+    closeTab: requestCloseTab,
     confirm: () => {
       if (!target) return;
       if (target.kind === "app") {

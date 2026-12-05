@@ -70,7 +70,7 @@ export default function DeleteRemoteRef({
   }
 
   return (
-    <GitModal title={t(title)} onClose={onClose}>
+    <GitModal closeDisabled={busy} title={t(title)} onClose={onClose}>
       <form
         className="modal-form"
         onSubmit={(event) => {

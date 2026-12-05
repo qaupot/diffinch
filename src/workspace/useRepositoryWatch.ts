@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { git, type RefreshScope } from "../lib/git";
 
 export function useRepositoryWatch(
@@ -8,8 +8,11 @@ export function useRepositoryWatch(
   watchInactive = false,
 ) {
   const refresh = useEffectEvent(onRefresh);
+  const enabled = active || watchInactive;
+  const foreground = useEffectEvent(() => active);
+  const queue = useRef<((scope: RefreshScope) => void) | null>(null);
   useEffect(() => {
-    if ((!active && !watchInactive) || !path) return;
+    if (!enabled || !path) return;
     const id = crypto.randomUUID();
     let stopped = false;
     let watching = false;
@@ -33,7 +36,10 @@ export function useRepositoryWatch(
       window.clearTimeout(timer);
       timer = window.setTimeout(flush, Math.max(0, Math.min(200, batchStarted + 1000 - now)));
     }
-    const onFocus = () => enqueue("full");
+    queue.current = enqueue;
+    const onFocus = () => {
+      if (foreground()) enqueue("full");
+    };
     const stopWatching = () => {
       void git.unwatch(id).catch(() => {});
     };
@@ -42,7 +48,7 @@ export function useRepositoryWatch(
       .then(() => {
         watching = true;
         if (stopped) stopWatching();
-        else enqueue("full");
+        else enqueue(foreground() ? "full" : "working");
       })
       .catch(() => enqueue("unavailable"));
     const poll = window.setInterval(() => {
@@ -51,10 +57,14 @@ export function useRepositoryWatch(
     window.addEventListener("focus", onFocus);
     return () => {
       stopped = true;
+      queue.current = null;
       if (watching) stopWatching();
       window.removeEventListener("focus", onFocus);
       window.clearTimeout(timer);
       window.clearInterval(poll);
     };
-  }, [active, path, watchInactive]);
+  }, [enabled, path]);
+  useEffect(() => {
+    if (active && path) queue.current?.("full");
+  }, [active, path]);
 }

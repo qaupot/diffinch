@@ -89,7 +89,18 @@ impl Repo {
         }
         let root = self.0.canonicalize().map_err(conflict_io)?;
         let path = self.0.join(&paths[0]);
-        let parent = path.parent().ok_or("invalidGitPath")?;
+        // A modify/delete conflict can have no working file or parent directory.
+        // Validate the nearest existing ancestor without following symlinks.
+        let mut parent = path.parent().ok_or("invalidGitPath")?;
+        loop {
+            match parent.symlink_metadata() {
+                Ok(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    parent = parent.parent().ok_or("invalidGitPath")?;
+                }
+                Err(error) => return Err(conflict_io(error)),
+            }
+        }
         let expected = root.join(parent.strip_prefix(&self.0).map_err(|_| "invalidGitPath")?);
         if parent.canonicalize().map_err(conflict_io)? != expected {
             return Err("unsupportedConflict".into());

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, beforeEach, expect, it, vi, type MockInstance } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { cloneElement } from "react";
 import {
   git,
@@ -11,6 +11,7 @@ import {
 } from "../lib/git";
 import { deferred, fileChange, snapshot } from "../test/fixtures";
 import RepositoryWorkspace from "./RepositoryWorkspace";
+import * as signingPassphrases from "./useSigningPassphrase";
 import { useRepositoryWatch } from "./useRepositoryWatch";
 
 vi.mock("./useRepositoryWatch", () => ({ useRepositoryWatch: vi.fn() }));
@@ -56,7 +57,19 @@ function repository() {
   return repo;
 }
 
+const portalHosts: HTMLElement[] = [];
+afterEach(() => {
+  for (const host of portalHosts.splice(0)) host.remove();
+});
+function portalHost() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  portalHosts.push(host);
+  return host;
+}
+
 async function setup(repo: Snapshot = repository()) {
+  const onActivate = vi.fn();
   const onUnsavedChange = vi.fn();
   const onOperationChange = vi.fn();
   const action = vi.spyOn(git, "action").mockResolvedValue("stagedFiles");
@@ -69,7 +82,9 @@ async function setup(repo: Snapshot = repository()) {
       restoring={false}
       acceptRepo={vi.fn()}
       forgetWorktree={vi.fn()}
-      repositoryTabs={null}
+      repositoryControls={portalHost()}
+      syncControls={portalHost()}
+      onActivate={onActivate}
       recents={[]}
       split={false}
       setLayout={vi.fn()}
@@ -100,6 +115,7 @@ async function setup(repo: Snapshot = repository()) {
     graph,
     onUnsavedChange,
     onOperationChange,
+    onActivate,
     setActive: (active: boolean) => rendered.rerender(cloneElement(element, { active })),
   };
 }
@@ -131,7 +147,7 @@ it.each(["success", "failure"] as const)(
     const pending = deferred<string>();
     const read = vi.mocked(git.commitMessage).mockClear().mockReturnValueOnce(pending.promise);
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
     expect(read).toHaveBeenCalledOnce();
     setActive(false);
     await navigator.clipboard.writeText("Copied from the other tab");
@@ -146,7 +162,7 @@ it.each(["success", "failure"] as const)(
 
     read.mockResolvedValueOnce("Current message");
     fireEvent.contextMenu(row);
-    fireEvent.click(screen.getByRole("button", { name: "Copy full commit message" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy full commit message" }));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("Current message"));
     expect(screen.getByText("Commit message copied")).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
@@ -1455,4 +1471,32 @@ it("hides the Changes workspace with the preview and disables its commit shortcu
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" }).value).toBe(
     "Keep this draft",
   );
+});
+
+it("reveals the repository when a signing prompt arrives as the workspace becomes inactive", async () => {
+  let prompt: ReturnType<typeof signingPassphrases.useSigningPassphrase>["prompt"] = null;
+  vi.spyOn(signingPassphrases, "useSigningPassphrase").mockImplementation(() => ({
+    prompt,
+    answer: vi.fn(),
+    run: async (_id, _key, start) => start(() => {}),
+  }));
+  const { onActivate, setActive } = await setup();
+  expect(onActivate).not.toHaveBeenCalled();
+  prompt = { signingKey: "key", busy: false, error: null };
+  setActive(false);
+  expect(onActivate).toHaveBeenCalledWith("/repository");
+  setActive(true);
+  expect(screen.getByRole("dialog", { name: "Sign commit" })).toBeTruthy();
+});
+
+it("removes inactive external-tools dialogs from the shared document", async () => {
+  const { setActive } = await setup();
+  fireEvent.click(screen.getByTitle("notes.txt"));
+  fireEvent.click(await screen.findByRole("button", { name: "External tools" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "External tools" }));
+  expect(screen.getByRole("dialog", { name: "External tools" })).toBeTruthy();
+  setActive(false);
+  expect(document.querySelector("dialog[open]")).toBeNull();
+  setActive(true);
+  expect(screen.getByRole("dialog", { name: "External tools" })).toBeTruthy();
 });

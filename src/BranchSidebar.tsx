@@ -99,12 +99,12 @@ export default function BranchSidebar({
               className={`branch-tree-select${excluded.has(branchRef(branch)) ? " branch-hidden" : ""}`}
               disabled={busy}
               title={`${branch.name}${branch.current ? ` · ${t("currentBranch")}` : ""}`}
-              aria-label={t("showInGraph", { name: branch.name })}
+              aria-label={`${t("showInGraph", { name: branch.name })}${branch.current ? ` · ${t("currentBranch")}` : ""}`}
               onClick={() => onSelect(branch)}
             >
               {branch.remote ? <Cloud size={14} /> : <GitBranch size={14} />}
               <span className="truncate">{branch.name.split("/").at(-1)}</span>
-              {branch.current && <span className="branch-dot" aria-label={t("currentBranch")} />}
+              {branch.current && <span className="branch-dot" aria-hidden="true" />}
             </button>
             {visibility([branch], branch.name)}
           </ContextMenuRow>

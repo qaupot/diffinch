@@ -95,7 +95,12 @@ export default function InteractiveRebase({
     });
   }
   return (
-    <GitModal title={t("interactiveRebase")} onClose={onClose} className="rebase-dialog">
+    <GitModal
+      closeDisabled={busy}
+      title={t("interactiveRebase")}
+      onClose={onClose}
+      className="rebase-dialog"
+    >
       <form
         className="modal-form"
         onSubmit={(event) => {

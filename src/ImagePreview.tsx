@@ -19,7 +19,7 @@ function ImageSide({
   before: boolean;
   actualSize: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, bytes } = useTranslation();
   const [loaded, setLoaded] = useState<{ src: string; width: number; height: number } | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const src = version?.dataUrl;
@@ -35,12 +35,7 @@ function ImageSide({
         <span>
           {dimensions && `${dimensions.width} × ${dimensions.height}`}
           {dimensions && version?.size !== null && " · "}
-          {version?.size != null &&
-            (version.size < 1024
-              ? t("imageBytes", { count: version.size })
-              : version.size < 1024 * 1024
-                ? `${(version.size / 1024).toFixed(1)} KiB`
-                : `${(version.size / (1024 * 1024)).toFixed(1)} MiB`)}
+          {version?.size != null && bytes(version.size, true)}
         </span>
       </figcaption>
       <div

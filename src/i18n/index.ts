@@ -39,6 +39,19 @@ function formatLocale(locale: Locale) {
         return typeof value === "number" ? number.format(value) : (value ?? token);
       });
     },
+    bytes(value: number, compact = false) {
+      if (!compact || value < 1024)
+        return messages.imageBytes[localeIndex[locale]].replace("{count}", number.format(value));
+      const mib = value >= 1024 * 1024;
+      const count = new Intl.NumberFormat(locale, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      }).format(value / (mib ? 1024 * 1024 : 1024));
+      return messages[mib ? "imageMebibytes" : "imageKibibytes"][localeIndex[locale]].replace(
+        "{count}",
+        count,
+      );
+    },
     dateTime(value: string | number) {
       return formatDateTime(value) ?? messages.dateUnavailable[localeIndex[locale]];
     },

@@ -81,3 +81,13 @@ test("collects nested legal texts without treating copying.rs as a license", (t)
     ["LICENSE-MIT", "NOTICE.txt", "vendor/licenses/BSD.txt"].map((p) => join(root, p)),
   );
 });
+
+test("Finder metadata and hidden directories do not change the notices inputs", (t) => {
+  const f = fixture(t);
+  const before = inputsHash(f.root);
+  f.write("licenses/.DS_Store", "Finder metadata");
+  mkdirSync(join(f.root, "licenses/.cache"));
+  f.write("licenses/.cache/LICENSE", "irrelevant hidden file");
+  assert.equal(inputsHash(f.root), before);
+  checkNotices(f.root);
+});

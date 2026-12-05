@@ -555,7 +555,7 @@ it.each([
     const dialog = document.createElement("dialog");
     try {
       if (change === "filter" || change === "outside") {
-        target = change === "filter" ? filter : refresh;
+        target = change === "filter" ? filter : screen.getByRole("button", { name: "Outgoing" });
         (target as HTMLElement).focus();
       } else if (change === "blur") removed.blur();
       else if (change === "dialog") {

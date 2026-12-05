@@ -37,11 +37,14 @@ function usePaneSize(key: string, maximum = Infinity) {
     const stored = Number(preferences.getItem(key));
     return Number.isFinite(stored) && stored > 0 && stored < maximum ? stored : null;
   });
-  function saveSize(value: number | null) {
-    setSize(value);
-    if (value === null) preferences.removeItem(key);
-    else preferences.setItem(key, String(value));
-  }
+  const saveSize = useCallback(
+    (value: number | null) => {
+      setSize(value);
+      if (value === null) preferences.removeItem(key);
+      else preferences.setItem(key, String(value));
+    },
+    [key],
+  );
   return [size, saveSize] as const;
 }
 
@@ -51,10 +54,10 @@ export default function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  function changeLocale(next: Locale) {
+  const changeLocale = useCallback((next: Locale) => {
     preferences.setItem(localeKey, next);
     setLocale(next);
-  }
+  }, []);
 
   return (
     <LocaleContext.Provider value={locale}>
@@ -101,12 +104,24 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
     reorderTab,
     forgetWorktree,
   } = useRepositorySession();
-  const exitGuard = useExitGuard(closeTab, (path) => {
-    if (path)
-      setSession((current) =>
-        current.activePath === path ? current : { ...current, activePath: path },
-      );
-  });
+  const activateRepository = useCallback(
+    (path: string) => {
+      if (path)
+        setSession((current) =>
+          current.activePath === path ? current : { ...current, activePath: path },
+        );
+    },
+    [setSession],
+  );
+  const exitGuard = useExitGuard(closeTab, activateRepository);
+  const closeGuardedTab = exitGuard.closeTab;
+  const closeWorktree = useCallback(
+    (path: string) => closeGuardedTab(path, forgetWorktree),
+    [closeGuardedTab, forgetWorktree],
+  );
+  const openAbout = useCallback(() => setAboutOpen(true), []);
+  const [repositoryControls, setRepositoryControls] = useState<HTMLDivElement | null>(null);
+  const [syncControls, setSyncControls] = useState<HTMLDivElement | null>(null);
   const [changeCounts, setChangeCounts] = useState<ReadonlyMap<RepositoryTab, number>>(
     () => new Map(),
   );
@@ -130,22 +145,25 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
     }
   }, [theme]);
 
-  function setLayout(value: boolean) {
+  const setLayout = useCallback((value: boolean) => {
     setSplit(value);
     preferences.setItem("diffinch.layout", value ? "split" : "unified");
-  }
+  }, []);
 
-  function saveHistorySize(size: number | null, axis: PaneAxis) {
-    if (axis === "height") saveHistoryHeight(size);
-    else saveHistoryWidth(size);
-  }
+  const saveHistorySize = useCallback(
+    (size: number | null, axis: PaneAxis) => {
+      if (axis === "height") saveHistoryHeight(size);
+      else saveHistoryWidth(size);
+    },
+    [saveHistoryHeight, saveHistoryWidth],
+  );
 
   const repositoryTabs = (
     <RepositoryTabs
       tabs={tabs}
       changeCounts={changeCounts}
       activePath={activePath}
-      onSelect={(path) => setSession((current) => ({ ...current, activePath: path }))}
+      onSelect={activateRepository}
       onClose={exitGuard.closeTab}
       onReorder={reorderTab}
     />
@@ -170,6 +188,13 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
         } as CSSProperties
       }
     >
+      <div className="repository-tabs">
+        <div className="repository-tab-controls" role="group" aria-label={t("openRepositories")}>
+          {repositoryTabs}
+          <div ref={setRepositoryControls} className="repository-controls-host" />
+        </div>
+        <div ref={setSyncControls} className="repository-controls-host" />
+      </div>
       {(tabs.length ? tabs : [emptyTab]).map((tab) => (
         <RepositoryWorkspace
           key={tab.snapshot.path}
@@ -177,8 +202,10 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
           active={tab.snapshot.path === (activePath ?? "")}
           restoring={activePath === null}
           acceptRepo={acceptRepo}
-          forgetWorktree={(path) => exitGuard.closeTab(path, forgetWorktree)}
-          repositoryTabs={repositoryTabs}
+          forgetWorktree={closeWorktree}
+          repositoryControls={repositoryControls}
+          syncControls={syncControls}
+          onActivate={activateRepository}
           recents={recents}
           split={split}
           setLayout={setLayout}
@@ -190,7 +217,7 @@ function AppShell({ locale, setLocale }: { locale: Locale; setLocale: (locale: L
           setTheme={setTheme}
           locale={locale}
           setLocale={setLocale}
-          onAbout={() => setAboutOpen(true)}
+          onAbout={openAbout}
           onUnsavedChange={exitGuard.report}
           onOperationChange={exitGuard.reportOperation}
           onChangeCount={reportChangeCount}

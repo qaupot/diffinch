@@ -59,10 +59,13 @@ export function useGitOperations({
   const signing = useSigningPassphrase(repo.path);
   const openerVisit = useMemo(() => ({ path: repo.path }), [repo.path]);
   const liveOpenerVisit = useRef<typeof openerVisit | null>(null);
+  const cloneTransfer = useRef<{ id: string; ready: boolean } | null>(null);
   useLayoutEffect(() => {
     liveOpenerVisit.current = openerVisit;
     return () => {
       liveOpenerVisit.current = null;
+      if (cloneTransfer.current?.ready)
+        void git.cancelTransfer(cloneTransfer.current.id).catch(() => {});
     };
   }, [openerVisit]);
 
@@ -185,9 +188,16 @@ export function useGitOperations({
         );
         setNotice({ message: { key }, error: false });
       }
-      if (next.kind === "createWorktree") {
-        const opened = await git.snapshot(`${next.parent}/${next.name}`);
-        acceptRepo(opened, "worktreeCreated", repo.path);
+      if (next.kind === "createWorktree" && snapshot && liveOpenerVisit.current === openerVisit) {
+        const created = snapshot.worktrees.filter(
+          (item) => !repo.worktrees.some((old) => old.path === item.path),
+        );
+        if (created.length === 1) {
+          const path = created[0].path;
+          const opened = await git.snapshot(path, undefined, readHiddenBranches(path));
+          if (liveOpenerVisit.current === openerVisit)
+            acceptRepo(opened, "worktreeCreated", repo.path);
+        }
       }
     } catch (error) {
       const message = errorMessage(error);
@@ -247,19 +257,34 @@ export function useGitOperations({
   }
 
   async function cloneRepository(request: CloneRequest) {
-    if (restoring || inFlight.current) return;
+    if (restoring || inFlight.current || liveOpenerVisit.current !== openerVisit) return;
     inFlight.current = true;
     setBusy(true);
     setModalError(null);
     setModal(null);
     try {
-      const snapshot = await runTransfer("clone", (id, progress) =>
-        git.clone(request.url, request.parent, request.name, id, progress),
-      );
-      acceptRepo(snapshot, "repositoryCloned", repo.path);
+      const snapshot = await runTransfer("clone", (id, progress) => {
+        const transfer = { id, ready: false };
+        cloneTransfer.current = transfer;
+        return git
+          .clone(request.url, request.parent, request.name, id, (percent) => {
+            transfer.ready = true;
+            if (liveOpenerVisit.current !== openerVisit) {
+              void git.cancelTransfer(id).catch(() => {});
+              return;
+            }
+            progress(percent);
+          })
+          .finally(() => {
+            if (cloneTransfer.current === transfer) cloneTransfer.current = null;
+          });
+      });
+      if (liveOpenerVisit.current === openerVisit)
+        acceptRepo(snapshot, "repositoryCloned", repo.path);
     } catch (error) {
       const message = errorMessage(error);
-      setNotice({ message, error: message.key !== "transferCancelled" });
+      if (liveOpenerVisit.current === openerVisit)
+        setNotice({ message, error: message.key !== "transferCancelled" });
     } finally {
       inFlight.current = false;
       setBusy(false);

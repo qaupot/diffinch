@@ -32,7 +32,19 @@ fn classify(path: &Path, root: &Path, common: &Path, worktree: &Path) -> Option<
         .ok()
         .or_else(|| path.strip_prefix(worktree).ok())
     {
-        if relative.starts_with("objects") || relative.starts_with("logs/refs/remotes") {
+        // Other worktrees' indexes do not affect this checkout. HEAD/config
+        // changes still refresh worktree metadata and shared references.
+        let other_index = path.strip_prefix(common).ok().is_some_and(|relative| {
+            let parts: Vec<_> = relative.components().collect();
+            matches!(relative.to_str(), Some("index" | "index.lock"))
+                || (parts.len() == 3
+                    && parts[0].as_os_str() == "worktrees"
+                    && matches!(parts[2].as_os_str().to_str(), Some("index" | "index.lock")))
+        });
+        if other_index
+            || relative.starts_with("objects")
+            || relative.starts_with("logs/refs/remotes")
+        {
             return None;
         }
         return Some(Refresh::Full);
@@ -102,11 +114,13 @@ pub async fn watch_repository(
                 watched.push(root);
             }
         }
-        app.state::<RepositoryWatches>()
+        let previous = app
+            .state::<RepositoryWatches>()
             .0
             .lock()
             .map_err(|_| "workerLocked")?
             .insert(id, watcher);
+        drop(previous);
         Ok(())
     })
     .await
@@ -134,5 +148,8 @@ mod tests {
         assert!(scope(&git_dir.join("HEAD")) == Some(Refresh::Full));
         assert!(scope(&common.join("refs/heads/main")) == Some(Refresh::Full));
         assert!(scope(&common.join("objects/ab/123")).is_none());
+        assert!(scope(&common.join("index")).is_none());
+        assert!(scope(&common.join("worktrees/another/index.lock")).is_none());
+        assert!(scope(&common.join("worktrees/another/HEAD")) == Some(Refresh::Full));
     }
 }

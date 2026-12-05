@@ -153,7 +153,12 @@ export function useRepositoryState({
     },
     onChangeCount !== undefined,
   );
-  async function extendHistory(depth: number, base = repo, target?: string) {
+  async function extendHistory(
+    depth: number,
+    base = repo,
+    target?: string,
+    hidden = hiddenBranches,
+  ) {
     if (!repo.path || inFlight.current) return null;
     inFlight.current = true;
     setBusy(true);
@@ -173,10 +178,11 @@ export function useRepositoryState({
         if (!current()) return null;
         if (page.commits[0]?.id !== cursor.next) {
           // A fetch can deepen a shallow clone without moving its pinned tips.
-          snapshot = await git.snapshot(base.path, depth, hiddenBranches);
+          snapshot = await git.snapshot(base.path, depth, hidden);
           if (!current()) return null;
           historyDepth.current = depth;
           setRepo(snapshot);
+          setDiffRevision((revision) => revision + 1);
           return snapshot;
         }
         snapshot = {
@@ -219,6 +225,7 @@ export function useRepositoryState({
       historyDepth.current = historyPageSize;
       setRepo(snapshot);
       setHiddenBranches(hidden);
+      setDiffRevision((revision) => revision + 1);
       saveHiddenBranches(repo.path, hidden);
       const displayed = visibleHistory(snapshot, hidden);
       // The snapshot can also add or remove working changes while branch

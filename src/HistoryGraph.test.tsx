@@ -93,10 +93,10 @@ it.each(["context", "toolbar"])(
       fireEvent.click(row);
       fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
     }
-    expect(screen.getByRole("button", { name: "Copy commit SHA" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Copy commit SHA" })).toBeTruthy();
     renderGraph(false);
     renderGraph();
-    expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
     expect(onCommitCommand).not.toHaveBeenCalled();
   },
 );
@@ -124,7 +124,7 @@ it("dismisses a graph menu when keyboard focus moves to an outside control", () 
   fireEvent.contextMenu(screen.getByRole("button", { name: /^Commit 2,/ }));
   const input = screen.getByRole("textbox", { name: "Other control" });
   act(() => input.focus());
-  expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
   fireEvent.keyDown(input, { key: "Escape" });
   expect(document.activeElement === input).toBe(true);
   expect(onCommitCommand).not.toHaveBeenCalled();
@@ -140,10 +140,10 @@ it.each(["repository", "missing commit"])(
       change === "repository" ? { ...repo, path: "/other" } : { ...repo, commits: [] },
     );
     renderGraph();
-    expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
     expect(onCommitCommand).not.toHaveBeenCalled();
     fireEvent.contextMenu(screen.getByRole("button", { name: /^Commit 3,/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
     expect(onCommitCommand).toHaveBeenCalledExactlyOnceWith("copySha", repo.commits[3]);
   },
 );
@@ -151,7 +151,7 @@ it.each(["repository", "missing commit"])(
 it("keeps the open menu and its focused command during an unchanged history refresh", () => {
   const { repo, renderGraph, onCommitCommand } = setup();
   fireEvent.contextMenu(screen.getByRole("button", { name: /^Commit 2,/ }));
-  const copy = screen.getByRole("button", { name: "Copy commit SHA" });
+  const copy = screen.getByRole("menuitem", { name: "Copy commit SHA" });
   act(() => copy.focus());
   renderGraph(true, { ...repo, commits: repo.commits.map((commit) => ({ ...commit })) });
   expect(document.activeElement === copy).toBe(true);
@@ -174,7 +174,7 @@ it.each([
       fireEvent.click(row);
       fireEvent.click(screen.getByRole("button", { name: "Commit actions" }));
     }
-    const command = screen.getByRole("button", { name: "Copy commit SHA" });
+    const command = screen.getByRole("menuitem", { name: "Copy commit SHA" });
     act(() => command.focus());
     onSelect.mockClear();
     renderGraph(true, {
@@ -191,7 +191,7 @@ it.each([
     expect(onSelect).not.toHaveBeenCalled();
     expect(onCommitCommand).not.toHaveBeenCalled();
     renderGraph();
-    expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
     expect(document.activeElement === target).toBe(true);
   },
 );
@@ -201,7 +201,7 @@ it.each(["outside", "blur", "dialog", "hidden", "inert", "aria-hidden", "inactiv
   (change) => {
     const { scroll, repo, renderGraph, onSelect, onCommitCommand } = setup();
     fireEvent.contextMenu(screen.getByRole("button", { name: /^Commit 2,/ }));
-    const command = screen.getByRole<HTMLButtonElement>("button", { name: "Copy commit SHA" });
+    const command = screen.getByRole<HTMLButtonElement>("menuitem", { name: "Copy commit SHA" });
     act(() => command.focus());
     onSelect.mockClear();
     const dialog = document.createElement("dialog");
@@ -261,8 +261,8 @@ it.each([
   const focus = vi.spyOn(target, "focus");
   expect(row.isConnected).toBe(location !== "unmounted");
   if (close === "Escape") fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  else fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
-  expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+  else fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
+  expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
   expect(document.activeElement === target).toBe(true);
   expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   expect(scroll.scrollTop).toBe(top);
@@ -283,7 +283,7 @@ it.each(["Escape", "Copy"])(
     scroll.scrollTop = 42 * 500;
     fireEvent.scroll(scroll);
     if (close === "Escape") fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    else fireEvent.click(screen.getByRole("button", { name: "Copy commit SHA" }));
+    else fireEvent.click(screen.getByRole("menuitem", { name: "Copy commit SHA" }));
     expect(document.activeElement === trigger).toBe(true);
     expect(scroll.scrollTop).toBe(42 * 500);
     expect(onSelect).not.toHaveBeenCalled();
@@ -298,7 +298,7 @@ it("does not open a menu for an inactive graph even if its mounted row receives 
   renderGraph(false);
   fireEvent.contextMenu(row);
   renderGraph();
-  expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
   expect(onCommitCommand).not.toHaveBeenCalled();
 });
 
@@ -453,7 +453,7 @@ it("leaves modified and composing graph keys alone, and navigates from the focus
   expect(onSelect).toHaveBeenLastCalledWith({ kind: "commit", id: repo.commits[3].id });
   expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Commit 3,/);
   fireEvent.keyDown(document.activeElement!, { key: "F10", shiftKey: true });
-  expect(screen.getByRole("button", { name: "Copy commit SHA" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "Copy commit SHA" })).toBeTruthy();
 });
 
 it("keeps graph search position for modified or consumed Enter and retains ordinary navigation", () => {
@@ -513,7 +513,7 @@ it("does not navigate or open graph menus for an already-consumed key", () => {
     fireEvent(row, event);
     expect(onSelect).not.toHaveBeenCalled();
     expect(document.activeElement === row).toBe(true);
-    expect(screen.queryByRole("button", { name: "Copy commit SHA" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Copy commit SHA" })).toBeNull();
   }
   fireEvent.keyDown(row, { key: "ArrowDown" });
   expect(onSelect).toHaveBeenLastCalledWith({ kind: "commit", id: repo.commits[3].id });
@@ -538,4 +538,19 @@ it("sizes graph page jumps using the rendered rows and sticky header when text i
   expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Commit 2,/);
   fireEvent.keyDown(document.activeElement!, { key: "PageUp" });
   expect(document.activeElement).toBe(first);
+});
+
+it("exposes commit actions as a named keyboard menu and skips disabled commands", () => {
+  setup();
+  fireEvent.click(screen.getByRole("button", { name: /^Commit 2,/ }));
+  const trigger = screen.getByRole("button", { name: "Commit actions" });
+  expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("menu", { name: "Commit actions" });
+  const enabled = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  expect(document.activeElement).toBe(enabled[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "End" });
+  expect(document.activeElement).toBe(enabled.at(-1));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(enabled[0]);
 });

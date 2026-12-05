@@ -14,6 +14,7 @@ const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function filesUnder(root) {
   return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith("."))
     .sort((a, b) => compare(a.name, b.name))
     .flatMap((entry) => {
       const path = join(root, entry.name);

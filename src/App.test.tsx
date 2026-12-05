@@ -62,7 +62,6 @@ vi.mock("./workspace/RepositoryWorkspace", () => ({
         <input aria-label="Composition field" onKeyDown={fieldKey} />
         <button type="submit">Submit field</button>
       </form>
-      {props.repositoryTabs}
       <button onClick={() => props.onChangeCount?.(props.tab, 2)}>Change files</button>
       <button onClick={() => props.onChangeCount?.(props.tab, 0)}>Clear changes</button>
       <button onClick={() => props.onUnsavedChange?.(props.tab.snapshot.path, true)}>
@@ -192,9 +191,7 @@ it("identifies the inactive tab being closed with its unmodified full path", () 
   session.activePath = "/repository";
   rerender(<App />);
   fireEvent.click(
-    within(screen.getByRole("region", { name: "Workspace" })).getByTitle(
-      (_title, element) => element?.getAttribute("title") === `Close ${path}`,
-    ),
+    screen.getByTitle((_title, element) => element?.getAttribute("title") === `Close ${path}`),
   );
   const dialog = within(screen.getByRole("dialog"));
   expect(
@@ -277,4 +274,18 @@ it("keeps running work accessible and restores the unsaved-edit prompt after it 
   expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
   expect(closeTab).not.toHaveBeenCalled();
+});
+
+it("preserves the tab bar DOM, keyboard focus and scroll position when switching workspaces", () => {
+  session.paths = ["/repository", "/other"];
+  const { rerender, container } = render(<App />);
+  const list = container.querySelector<HTMLDivElement>(".repository-tab-list")!;
+  const other = list.querySelectorAll<HTMLButtonElement>(".tab-select")[1];
+  other.focus();
+  list.scrollLeft = 47;
+  session.activePath = "/other";
+  rerender(<App />);
+  expect(container.querySelector(".repository-tab-list")).toBe(list);
+  expect(document.activeElement).toBe(other);
+  expect(list.scrollLeft).toBe(47);
 });

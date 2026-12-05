@@ -25,7 +25,7 @@ export default function ChangeAuthor({
   const changed = name.trim() !== plan.name || email.trim() !== plan.email;
   const canSubmit = !busy && !invalid && changed && confirmed;
   return (
-    <GitModal title={t("changeCommitAuthor")} onClose={onClose}>
+    <GitModal closeDisabled={busy} title={t("changeCommitAuthor")} onClose={onClose}>
       <form
         className="modal-form"
         onSubmit={(event) => {

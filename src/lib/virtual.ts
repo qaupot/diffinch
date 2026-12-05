@@ -41,7 +41,7 @@ export function useVirtualRows(count: number, height: number, sticky = 0) {
     }
     measure();
     return () => observer.disconnect();
-  });
+  }, [measure, count]);
 
   function reveal(index: number) {
     const node = ref.current;

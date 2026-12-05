@@ -165,6 +165,7 @@ function Line({
 }
 
 type Props = {
+  embedded?: boolean;
   fileTools?: React.ReactNode;
   id?: string;
   title: string;
@@ -191,6 +192,7 @@ type Props = {
 };
 
 export default function DiffView({
+  embedded = false,
   fileTools,
   id,
   title,
@@ -216,6 +218,8 @@ export default function DiffView({
   setParent,
 }: Props) {
   const { t } = useTranslation();
+  const Container = embedded ? "section" : "main";
+  const Heading = embedded ? "h2" : "h1";
   const [search, setSearch] = useState("");
   const [matchCase, setMatchCase] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -452,7 +456,7 @@ export default function DiffView({
   const pickedHunk =
     picked.scope === pickScope && picked.lines.length > 0 ? picked.hunk : undefined;
   return (
-    <main
+    <Container
       id={id}
       className="review"
       onKeyDown={(event) => {
@@ -486,7 +490,7 @@ export default function DiffView({
             {showImages ? <Image size={20} /> : <FileCode2 size={20} />}
           </span>
           <div className="truncate">
-            <h1 title={title}>{title}</h1>
+            <Heading title={title}>{title}</Heading>
             {subtitle && (
               <p className="truncate" title={subtitle}>
                 {subtitle}
@@ -866,6 +870,6 @@ export default function DiffView({
         <span className="footer-spacer" />
         {t(showImages ? "imagePreview" : split ? "splitView" : "unifiedView")}
       </div>
-    </main>
+    </Container>
   );
 }

@@ -1,14 +1,16 @@
 use super::{
     credential_helpers::CredentialHelperSettings,
-    process::{execute, read_output},
+    process::{execute, operation_cancellation, read_output, supervise},
     remotes::{push_destination, redact_remote},
     trim_line, GitError, Repo, Result, OUTPUT_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{self, Write},
+    io::Write,
     process::{Command, Stdio},
+    sync::mpsc,
     thread,
+    time::Duration,
 };
 
 #[derive(Serialize)]
@@ -205,6 +207,7 @@ impl Repo {
             self.run([
                 "config",
                 "--local",
+                "--replace-all",
                 &format!("credential.{url}.helper"),
                 "osxkeychain",
             ])
@@ -231,6 +234,7 @@ impl Repo {
             self.run([
                 "config",
                 "--local",
+                "--replace-all",
                 &format!("credential.{url}.username"),
                 &update.username,
             ])
@@ -246,25 +250,66 @@ impl Repo {
 
 // Helpers can fail while `git credential` exits successfully. Inspect stderr, but
 // never return helper output: custom helpers may echo the supplied password.
-fn credential_command(mut git: Command, input: &[u8]) -> Result<()> {
-    let result = (|| -> io::Result<bool> {
+fn credential_command(git: Command, input: &[u8]) -> Result<()> {
+    credential_command_timeout(git, input, Duration::from_secs(15))
+}
+
+fn credential_command_timeout(mut git: Command, input: &[u8], timeout: Duration) -> Result<()> {
+    let cancelled = operation_cancellation().unwrap_or_default();
+    if cancelled.is_cancelled() {
+        return Err("credentialsFailed".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        git.process_group(0);
+    }
+    let result = (|| -> Result<bool> {
         let mut child = git
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(|_| "credentialsFailed")?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
         thread::scope(|scope| {
-            let out = scope.spawn(move || read_output(stdout, OUTPUT_LIMIT));
-            let err = scope.spawn(move || read_output(stderr, OUTPUT_LIMIT));
-            let write = scope.spawn(move || stdin.write_all(input));
-            let status = child.wait()?;
-            let out = out.join().expect("credential stdout")?;
-            let err = err.join().expect("credential stderr")?;
-            write.join().expect("credential stdin")?;
-            Ok(status.success() && out.bytes.is_empty() && err.bytes.is_empty())
+            let (done, receiver) = mpsc::channel::<()>();
+            let cancellation = &cancelled;
+            scope.spawn(move || {
+                if matches!(
+                    receiver.recv_timeout(timeout),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    cancellation.cancel();
+                }
+            });
+            let result = supervise(&mut child, Some(&cancelled), |_| {
+                thread::scope(|scope| {
+                    let out = scope.spawn(move || read_output(stdout, OUTPUT_LIMIT));
+                    let err = scope.spawn(move || read_output(stderr, OUTPUT_LIMIT));
+                    let write = scope.spawn(move || stdin.write_all(input));
+                    let out = out
+                        .join()
+                        .expect("credential stdout")
+                        .map_err(|_| "credentialsFailed")?;
+                    let err = err
+                        .join()
+                        .expect("credential stderr")
+                        .map_err(|_| "credentialsFailed")?;
+                    write
+                        .join()
+                        .expect("credential stdin")
+                        .map_err(|_| "credentialsFailed")?;
+                    Ok(out.bytes.is_empty()
+                        && err.bytes.is_empty()
+                        && !out.truncated
+                        && !err.truncated)
+                })
+            });
+            let _ = done.send(());
+            result.map(|(status, empty)| status.success() && empty)
         })
     })();
     match result {
@@ -280,6 +325,44 @@ mod tests {
         string,
     };
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn credential_updates_time_out_and_never_expose_helper_output() {
+        for script in ["sleep 30", "printf secret; printf secret >&2; exit 1"] {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let start = std::time::Instant::now();
+            let error = credential_command_timeout(
+                command,
+                b"password=secret\n\n",
+                Duration::from_millis(100),
+            )
+            .unwrap_err();
+            assert_eq!(
+                serde_json::to_value(error).unwrap(),
+                serde_json::json!({"key": "credentialsFailed"})
+            );
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
+    }
+
+    #[test]
+    fn saving_credentials_replaces_multiple_local_usernames() {
+        let (_dir, repo) = setup();
+        let target = repo.credential_targets("origin").unwrap().remove(0);
+        let key = format!("credential.{}.username", target.url);
+        for username in ["one", "two"] {
+            repo.run(["config", "--local", "--add", &key, username])
+                .unwrap();
+        }
+        repo.update_credentials(update(&target, Some("token")))
+            .unwrap();
+        assert_eq!(
+            repo.text(["config", "--get-all", &key]).unwrap(),
+            "test-user"
+        );
+    }
 
     fn setup() -> (tempfile::TempDir, Repo) {
         let (dir, repo) = super::super::tests::repo();

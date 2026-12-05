@@ -186,3 +186,23 @@ it.each(["tab", "app"] as const)(
     else expect(appExit).toHaveBeenCalledWith({ kind: "confirm" });
   },
 );
+
+it.each([true, false])(
+  "waits for pending preferences before exit even if saving fails (success=%s)",
+  async (success) => {
+    const { preferences } = await import("../lib/preferences");
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve, reject) => {
+      finish = () => (success ? resolve() : reject(new Error("disk")));
+    });
+    const flush = vi.spyOn(preferences, "flush").mockReturnValueOnce(pending);
+    renderHook(() => useExitGuard(vi.fn()));
+    await waitFor(() => expect(appExit).toHaveBeenCalledWith({ kind: "enable" }));
+    act(() => events.get("request-exit")!());
+    expect(flush).toHaveBeenCalledOnce();
+    expect(appExit).not.toHaveBeenCalledWith({ kind: "confirm" });
+    await act(async () => finish());
+    expect(appExit).toHaveBeenCalledWith({ kind: "confirm" });
+    flush.mockRestore();
+  },
+);

@@ -22,6 +22,7 @@ export function useSigningPassphrase(path: string) {
   async function answer(passphrase: string | null) {
     const session = active.current;
     if (!session || session.promptId === null || (passphrase !== null && !session.waiting)) return;
+    const wasWaiting = session.waiting;
     session.waiting = false;
     const promptId = session.promptId;
     setPrompt({ signingKey: session.signingKey, busy: true, error: null });
@@ -30,8 +31,12 @@ export function useSigningPassphrase(path: string) {
       else await git.answerSigningPrompt({ id: session.id, promptId, passphrase });
     } catch (error) {
       if (active.current !== session || session.promptId !== promptId) return;
-      session.waiting = true;
-      setPrompt({ signingKey: session.signingKey, busy: false, error: errorMessage(error) });
+      session.waiting = passphrase === null ? wasWaiting : true;
+      setPrompt({
+        signingKey: session.signingKey,
+        busy: !session.waiting,
+        error: errorMessage(error),
+      });
     }
   }
 

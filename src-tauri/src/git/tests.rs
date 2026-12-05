@@ -3021,3 +3021,105 @@ fn a_failed_openpgp_prompt_preserves_the_commit_for_retry() {
         .unwrap()
         .contains("Inappropriate ioctl for device"));
 }
+
+#[test]
+fn commit_preserves_issue_and_markdown_lines_despite_global_cleanup_preferences() {
+    let (_dir, repo) = repo();
+    commit_file(&repo, "file.txt", "before", "Base");
+    std::fs::write(repo.root().join("file.txt"), "after").unwrap();
+    repo.run(["add", "file.txt"]).unwrap();
+    repo.run(["config", "commit.cleanup", "strip"]).unwrap();
+    repo.action(Action::Commit {
+        summary: "#123 Fix".into(),
+        description: "# Heading\n\nBody".into(),
+        sign: false,
+        amend: None,
+    })
+    .unwrap();
+    assert_eq!(
+        repo.text(["log", "-1", "--format=%B"]).unwrap(),
+        "#123 Fix\n\n# Heading\n\nBody\n"
+    );
+}
+
+#[test]
+fn snapshot_allows_remotes_without_fetch_urls() {
+    let (_dir, repo) = repo();
+    repo.run([
+        "config",
+        "remote.push-only.pushurl",
+        "https://example.invalid/repo",
+    ])
+    .unwrap();
+    repo.run([
+        "config",
+        "remote.empty.fetch",
+        "+refs/heads/*:refs/remotes/empty/*",
+    ])
+    .unwrap();
+    let snapshot = repo.snapshot().unwrap();
+    assert_eq!(snapshot.remotes.len(), 2);
+    assert!(snapshot
+        .remotes
+        .iter()
+        .any(|remote| remote.name == "push-only"));
+    assert!(snapshot.remotes.iter().any(|remote| remote.name == "empty"));
+}
+
+#[test]
+fn optional_reference_settings_reject_invalid_utf8_and_truncation() {
+    let (_dir, repo) = repo();
+    let config = repo.git_dir().unwrap().join("config");
+    let original = std::fs::read(&config).unwrap();
+    for (value, key) in [
+        (vec![0xff], "referenceEncoding"),
+        (vec![b'a'; OUTPUT_LIMIT + 1], "tooMuchData"),
+    ] {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(b"\n[branch \"main\"]\nremote = ");
+        bytes.extend_from_slice(&value);
+        bytes.push(b'\n');
+        std::fs::write(&config, bytes).unwrap();
+        assert_eq!(
+            repo.optional_reference_config("branch.main.remote")
+                .unwrap_err()
+                .key,
+            key
+        );
+    }
+}
+
+#[test]
+fn resolves_modify_delete_conflicts_after_working_parent_directories_are_removed() {
+    let (dir, repo) = repo();
+    std::fs::create_dir_all(dir.path().join("nested/deeper")).unwrap();
+    commit_file(&repo, "nested/deeper/file.txt", "base\n", "Base");
+    repo.run(["switch", "-c", "topic"]).unwrap();
+    commit_file(&repo, "nested/deeper/file.txt", "incoming\n", "Incoming");
+    repo.run(["switch", "main"]).unwrap();
+    repo.run(["rm", "nested/deeper/file.txt"]).unwrap();
+    repo.run(["commit", "-m", "Delete"]).unwrap();
+    assert!(repo.run(["merge", "topic"]).is_err());
+    std::fs::remove_dir_all(dir.path().join("nested")).unwrap();
+    let id = repo
+        .status()
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|file| file.conflict)
+        .unwrap()
+        .id;
+    let conflict = repo.conflict(&id).unwrap();
+    assert_eq!(conflict.result, "");
+    repo.action(Action::ResolveConflict {
+        id,
+        token: conflict.token,
+        text: "resolved\n".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("nested/deeper/file.txt")).unwrap(),
+        "resolved\n"
+    );
+    assert!(repo.run(["ls-files", "-u"]).unwrap().bytes.is_empty());
+}

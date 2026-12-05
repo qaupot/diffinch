@@ -6,7 +6,7 @@ use super::{
     process::execute,
     refs::{reference_text, validate_oid},
     remotes::redact_remote,
-    string, Repo, Result, HISTORY_LIMIT, HISTORY_PAGE_SIZE,
+    string, trim_line, Repo, Result, HISTORY_LIMIT, HISTORY_PAGE_SIZE,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 impl Repo {
@@ -193,7 +193,18 @@ impl Repo {
         let remotes: Result<Vec<_>> = remotes
             .lines()
             .map(|name| {
-                let url = self.text(["remote", "get-url", "--", name])?;
+                let mut command = self.command();
+                command.args(["remote", "get-url", "--", name]);
+                let mut output = execute(command, &[2], None)?;
+                if output.bytes.is_empty() {
+                    let mut command = self.command();
+                    command.args(["remote", "get-url", "--push", "--", name]);
+                    output = execute(command, &[2], None)?;
+                }
+                if output.truncated {
+                    return Err("tooMuchData".into());
+                }
+                let url = string(trim_line(&output.bytes));
                 Ok(Remote {
                     name: name.into(),
                     url: redact_remote(&url),

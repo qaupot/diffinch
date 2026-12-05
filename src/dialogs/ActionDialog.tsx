@@ -1,4 +1,5 @@
 import {
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -42,6 +43,7 @@ export default function ActionDialog({
   onClone: (request: CloneRequest) => void;
 }) {
   const { t } = useTranslation();
+  const destinationId = useId();
   const localBranches = repo.branches.filter((item) => !item.remote);
   const [rebaseContext] = useState(() => ({
     target: { branch: repo.status.branch, head: repo.status.head },
@@ -181,6 +183,7 @@ export default function ActionDialog({
 
   return (
     <GitModal
+      closeDisabled={busy}
       title={typeof modalTitle === "string" ? t(modalTitle) : t(modalTitle.key, modalTitle.values)}
       onClose={() => {
         if (!busy) onClose();
@@ -190,10 +193,11 @@ export default function ActionDialog({
         {modal === "worktree" && (
           <>
             <p className="muted">{t("worktreesDescription")}</p>
-            <label>
-              {t("destinationFolder")}
+            <div>
+              <label htmlFor={destinationId}>{t("destinationFolder")}</label>
               <div className="field-row">
                 <input
+                  id={destinationId}
                   required
                   value={val("parent")}
                   readOnly
@@ -208,7 +212,7 @@ export default function ActionDialog({
                   {t("choose")}
                 </button>
               </div>
-            </label>
+            </div>
             <label>
               {t("folderName")}
               <input
@@ -308,10 +312,15 @@ export default function ActionDialog({
                 }}
               />
             </label>
-            <label>
-              {t("destinationFolder")}
+            <div>
+              <label htmlFor={destinationId}>{t("destinationFolder")}</label>
               <div className="field-row">
-                <input value={val("parent")} readOnly placeholder={t("chooseDestination")} />
+                <input
+                  id={destinationId}
+                  value={val("parent")}
+                  readOnly
+                  placeholder={t("chooseDestination")}
+                />
                 <button
                   type="button"
                   className="plain-button"
@@ -321,7 +330,7 @@ export default function ActionDialog({
                   {t("choose")}
                 </button>
               </div>
-            </label>
+            </div>
             <label>
               {t("folderName")}
               <input

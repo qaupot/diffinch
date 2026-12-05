@@ -86,6 +86,7 @@ export function parsePatch(text: string) {
   const files: PatchFile[] = [];
   let file: PatchFile | undefined;
   let hunk: Hunk | undefined;
+  let prefixWidth = 1;
   let old = 0;
   let next = 0;
   let insertions = 0;
@@ -107,8 +108,36 @@ export function parsePatch(text: string) {
       file = { label: "", hunks: [], meta: [] };
       files.push(file);
     }
+    const combined = line.match(/^(@{3,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,\d+)? @/);
     const match = line.match(header);
+    if (file && combined) {
+      prefixWidth = combined[1].length - 1;
+      old = Number(combined[2].match(/\d+/)![0]);
+      next = Number(combined[3]);
+      hunk = { label: line, lines: [], index: index++ };
+      file.hunks.push(hunk);
+      continue;
+    }
+    if (hunk && prefixWidth > 1) {
+      const prefix = line.slice(0, prefixWidth);
+      if (prefix.length === prefixWidth && /^[ +-]+$/.test(prefix)) {
+        const deleted = prefix.includes("-");
+        const inserted = !deleted && prefix.includes("+");
+        const inFirstParent = deleted ? prefix[0] === "-" : prefix[0] === " ";
+        hunk.lines.push({
+          kind: deleted ? "delete" : inserted ? "insert" : "context",
+          index: hunk.lines.length,
+          text: line.slice(prefixWidth),
+          ...(inFirstParent ? { old: old++ } : {}),
+          ...(!deleted ? { next: next++ } : {}),
+        });
+        if (deleted) deletions++;
+        if (inserted) insertions++;
+      } else hunk.lines.push({ kind: "meta", index: hunk.lines.length, text: line });
+      continue;
+    }
     if (file && match) {
+      prefixWidth = 1;
       old = Number(match[1]);
       next = Number(match[2]);
       hunk = { label: line, lines: [], index: index++ };

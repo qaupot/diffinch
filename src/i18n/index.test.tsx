@@ -33,3 +33,18 @@ it.each([
       expect(result.current.dateTime(value)).toBe(unavailable);
   },
 );
+
+it.each(["en", "ko", "ja"] as const)(
+  "formats file sizes using the selected %s locale",
+  (locale) => {
+    const { result } = renderHook(useTranslation, {
+      wrapper: ({ children }: PropsWithChildren) => (
+        <LocaleContext value={locale}>{children}</LocaleContext>
+      ),
+    });
+    const { bytes, t } = result.current;
+    expect(bytes(12345)).toBe(t("imageBytes", { count: 12345 }));
+    expect(bytes(1536, true)).toBe("1.5 KiB");
+    expect(bytes(1.5 * 1024 * 1024, true)).toBe("1.5 MiB");
+  },
+);

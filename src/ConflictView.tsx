@@ -454,20 +454,22 @@ export default function ConflictView({
       </div>
       {confirmReload && (
         <GitModal title={t("discardConflictDraft")} onClose={() => setConfirmReload(false)}>
-          <p>{t("discardConflictDraftHelp")}</p>
-          <div className="modal-actions">
-            <button className="plain-button" onClick={() => setConfirmReload(false)}>
-              {t("keepEditing")}
-            </button>
-            <button
-              className="primary-button danger"
-              onClick={() => {
-                setConfirmReload(false);
-                refresh();
-              }}
-            >
-              {t("reloadConflict")}
-            </button>
+          <div className="modal-form">
+            <p>{t("discardConflictDraftHelp")}</p>
+            <div className="modal-actions">
+              <button className="plain-button" onClick={() => setConfirmReload(false)}>
+                {t("keepEditing")}
+              </button>
+              <button
+                className="primary-button danger"
+                onClick={() => {
+                  setConfirmReload(false);
+                  refresh();
+                }}
+              >
+                {t("reloadConflict")}
+              </button>
+            </div>
           </div>
         </GitModal>
       )}
