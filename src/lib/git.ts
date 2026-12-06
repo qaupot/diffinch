@@ -50,7 +50,7 @@ export const historyLimit = 2000;
 export const staged = (file: FileChange) => file.index !== "." && !file.conflict;
 export const unstaged = (file: FileChange) => file.worktree !== "." || file.conflict;
 export const canDiscard = (file: FileChange) =>
-  !file.conflict && !file.submodule && file.worktree !== "?" && file.worktree !== ".";
+  !file.conflict && !file.submodule && file.worktree !== ".";
 export const basename = (path: string) => path.split("/").at(-1) ?? path;
 export const dirname = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 

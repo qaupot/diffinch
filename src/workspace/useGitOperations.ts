@@ -77,10 +77,14 @@ export function useGitOperations({
     setBusy(true);
     try {
       const plan = await git.discardPlan(repo.path, file.id);
+      const untracked = file.worktree === "?";
       dialogs.ask({
-        title: "discardQuestion",
-        message: { key: "discardDescription", values: { path: file.path } },
-        label: "discardChanges",
+        title: untracked ? "discardUntrackedQuestion" : "discardQuestion",
+        message: {
+          key: untracked ? "discardUntrackedDescription" : "discardDescription",
+          values: { path: file.path },
+        },
+        label: untracked ? "deleteUntrackedFile" : "discardChanges",
         destructive: true,
         action: { kind: "discard", ...plan },
       });

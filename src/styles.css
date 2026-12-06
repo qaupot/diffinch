@@ -3886,7 +3886,7 @@ dialog::backdrop {
 .history-changes-layout {
   --pane-axis: width;
   --pane-min-size: 300px;
-  --review-min-size: 540px;
+  --review-min-size: 280px;
   --divider-width: 8px;
   --pane-width: calc(100% - var(--sidebar-width) - var(--divider-width));
   --pane-half-width: calc(var(--pane-width) / 2);
@@ -3903,28 +3903,15 @@ dialog::backdrop {
   border-right: 0;
 }
 .history-changes-review {
-  --pane-axis: width;
-  --pane-min-size: 220px;
-  --review-min-size: 240px;
-  --pane-width: calc(100% - var(--divider-width));
-  --pane-half-width: calc(var(--pane-width) / 2);
-  --pane-preview-width: initial;
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-columns:
-    clamp(
-      min(var(--pane-min-size), var(--pane-half-width)),
-      var(--pane-preview-width, var(--changes-width, 280px)),
-      max(var(--pane-half-width), calc(var(--pane-width) - var(--review-min-size)))
-    )
-    var(--divider-width) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 .history-changes-review > .changes-inspector {
   border-right: 0;
 }
-.history-changes-layout .inspector-heading,
-.history-changes-review .review-header {
+.history-changes-layout .inspector-heading {
   min-height: 54px;
 }
 .history-changes-layout .inspector-heading h2 {
@@ -3996,10 +3983,6 @@ dialog::backdrop {
 @media (max-width: 47.5em) {
   .history-changes-layout {
     --pane-min-size: 220px;
-    --review-min-size: 400px;
-  }
-  .history-changes-review {
-    --pane-min-size: 175px;
     --review-min-size: 220px;
   }
 }

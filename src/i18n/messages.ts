@@ -660,6 +660,17 @@ export const messages = {
     "{path} の作業コピーをインデックスの内容に戻します。",
   ],
   discardChanges: ["Discard changes", "변경 사항 버리기", "変更を破棄"],
+  discardUntrackedQuestion: [
+    "Delete untracked file?",
+    "추적하지 않는 파일을 삭제할까요?",
+    "未追跡ファイルを削除しますか？",
+  ],
+  discardUntrackedDescription: [
+    "{path} will be permanently deleted. This file is not tracked by Git, so this cannot be undone.",
+    "{path} 파일을 영구적으로 삭제합니다. Git이 추적하지 않는 파일이므로 되돌릴 수 없습니다.",
+    "{path} を完全に削除します。このファイルは Git で追跡されていないため、元に戻せません。",
+  ],
+  deleteUntrackedFile: ["Delete file", "파일 삭제", "ファイルを削除"],
 
   commit: ["Commit", "커밋", "コミット"],
   noSubject: ["(No subject)", "(제목 없음)", "（件名なし）"],
@@ -1033,6 +1044,8 @@ export const messages = {
   commitGraph: ["Commit graph", "커밋 그래프", "コミットグラフ"],
   showDiffPanel: ["Show diff panel", "차이 패널 표시", "差分パネルを表示"],
   hideDiffPanel: ["Hide diff panel", "차이 패널 숨기기", "差分パネルを非表示"],
+  showChangesPanel: ["Show changes panel", "변경 사항 패널 표시", "変更パネルを表示"],
+  hideChangesPanel: ["Hide changes panel", "변경 사항 패널 숨기기", "変更パネルを非表示"],
   loadedCommits: [
     "{count} commits loaded",
     "커밋 {count}개 불러옴",
@@ -1463,9 +1476,9 @@ export const messages = {
     "Git 設定の値は 1 行で入力してください。",
   ],
   invalidDiscard: [
-    "Only unstaged tracked changes can be discarded here.",
-    "여기서는 추적 중이고 스테이징되지 않은 변경 사항만 버릴 수 있습니다.",
-    "ここでは未ステージの追跡済み変更のみ破棄できます。",
+    "Only unstaged files without conflicts can be discarded here. Directories and submodules are not supported.",
+    "여기서는 충돌이 없는 스테이징되지 않은 파일만 버릴 수 있습니다. 디렉터리와 서브모듈은 지원하지 않습니다.",
+    "ここでは競合のない未ステージのファイルのみ破棄できます。ディレクトリとサブモジュールには対応していません。",
   ],
   staleDiscard: [
     "The file or staged version changed. Review the latest changes and confirm again.",

@@ -522,11 +522,45 @@ it("confirms discard for the right-clicked file while another file is selected",
   );
 });
 
-it("offers no discard menu on staged, untracked, conflicted, or submodule rows", async () => {
+it("confirms permanent deletion of only the right-clicked untracked file", async () => {
+  const repo = repository();
+  const target = fileChange("new", ".", "?");
+  repo.status.files.push(target);
+  const { action } = await setup(repo);
+  const plan = { id: target.id, token: "reviewed-new-file" };
+  const prepare = vi.spyOn(git, "discardPlan").mockResolvedValue(plan);
+  const files = within(screen.getByRole("region", { name: "Unstaged files" }));
+  const row = files.getByTitle(target.path);
+  fireEvent.contextMenu(row);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Discard changes to new.txt…" }));
+  let dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("heading", { name: "Delete untracked file?" })).toBeTruthy();
+  expect(dialog.getByText(/new.txt will be permanently deleted/)).toBeTruthy();
+  expect(dialog.getByText(/cannot be undone/)).toBeTruthy();
+  expect(files.getByTitle("notes.txt").getAttribute("aria-pressed")).toBe("true");
+  expect(prepare).toHaveBeenCalledWith(repo.path, target.id);
+  expect(action).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(action).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(row, { key: "ContextMenu" });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Discard changes to new.txt…" }));
+  dialog = within(await screen.findByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "Delete file" }));
+  await waitFor(() =>
+    expect(action).toHaveBeenCalledWith(
+      repo.path,
+      { kind: "discard", ...plan },
+      expect.any(String),
+      expect.any(Function),
+    ),
+  );
+});
+
+it("offers no discard menu on staged, conflicted, or submodule rows", async () => {
   const repo = repository();
   repo.status.files = [
     fileChange("partial", "M", "M"),
-    fileChange("new", ".", "?"),
     { ...fileChange("conflict", "U", "U"), conflict: true },
     { ...fileChange("module"), submodule: true },
   ];
@@ -535,7 +569,6 @@ it("offers no discard menu on staged, untracked, conflicted, or submodule rows",
   const unstaged = within(screen.getByRole("region", { name: "Unstaged files" }));
   for (const row of [
     staged.getByTitle("partial.txt"),
-    unstaged.getByTitle("new.txt"),
     unstaged.getByTitle("conflict.txt"),
     unstaged.getByTitle("module.txt"),
   ]) {
@@ -544,12 +577,17 @@ it("offers no discard menu on staged, untracked, conflicted, or submodule rows",
   }
 });
 
-it("blocks the file discard menu while the repository is busy", async () => {
-  await setup(repository(), true);
-  const unstaged = within(screen.getByRole("region", { name: "Unstaged files" }));
-  fireEvent.contextMenu(unstaged.getByTitle("notes.txt"));
-  expect(screen.queryByRole("menu")).toBeNull();
-});
+it.each(["M", "?"])(
+  "blocks the %s file discard menu while the repository is busy",
+  async (worktree) => {
+    const repo = repository();
+    repo.status.files = [fileChange("notes", ".", worktree)];
+    await setup(repo, true);
+    const unstaged = within(screen.getByRole("region", { name: "Unstaged files" }));
+    fireEvent.contextMenu(unstaged.getByTitle("notes.txt"));
+    expect(screen.queryByRole("menu")).toBeNull();
+  },
+);
 
 it.each(["loaded message", "existing draft"])(
   "does not retarget an amend %s when HEAD refreshes before confirmation",

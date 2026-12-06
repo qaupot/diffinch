@@ -12,6 +12,11 @@ fn io_error(error: io::Error) -> GitError {
     GitError::new("gitIoFailed", error)
 }
 
+enum DiscardTarget {
+    Tracked(Vec<OsString>),
+    Untracked(OsString),
+}
+
 // Hash actual worktree bytes, including binary and filtered files. A rendered
 // diff can be truncated or identical for two different binary contents.
 fn hash_path(path: &Path, root: &Path, hash: &mut DefaultHasher) -> Result<()> {
@@ -58,9 +63,9 @@ fn hash_path(path: &Path, root: &Path, hash: &mut DefaultHasher) -> Result<()> {
 }
 
 impl Repo {
-    fn discard_state(&self, id: &str) -> Result<(DiscardPlan, Vec<OsString>)> {
+    fn discard_state(&self, id: &str) -> Result<(DiscardPlan, DiscardTarget)> {
         let (file, paths) = self.file(id)?;
-        if file.conflict || file.submodule || matches!(file.worktree, '?' | '.') {
+        if file.conflict || file.submodule || file.worktree == '.' {
             return Err("invalidDiscard".into());
         }
         let paths = Self::change_paths(&file, &paths, false).to_vec();
@@ -87,7 +92,11 @@ impl Repo {
                 id: id.into(),
                 token: format!("{:016x}", hash.finish()),
             },
-            paths,
+            if file.worktree == '?' {
+                DiscardTarget::Untracked(paths[0].clone())
+            } else {
+                DiscardTarget::Tracked(paths)
+            },
         ))
     }
 
@@ -96,16 +105,26 @@ impl Repo {
     }
 
     pub(super) fn discard(&self, id: &str, token: &str) -> Result<()> {
-        let (plan, paths) = self.discard_state(id)?;
+        let (plan, target) = self.discard_state(id)?;
         if plan.token != token {
             return Err("staleDiscard".into());
         }
-        self.run(
-            ["--literal-pathspecs", "restore", "--worktree", "--"]
-                .iter()
-                .map(OsStr::new)
-                .chain(paths.iter().map(OsString::as_os_str)),
-        )?;
+        match target {
+            DiscardTarget::Untracked(path) => {
+                check_operation()?;
+                // Remove only the reviewed file or symlink, never its target or
+                // a directory's contents. The index is left untouched.
+                fs::remove_file(self.root().join(path)).map_err(io_error)?;
+            }
+            DiscardTarget::Tracked(paths) => {
+                self.run(
+                    ["--literal-pathspecs", "restore", "--worktree", "--"]
+                        .iter()
+                        .map(OsStr::new)
+                        .chain(paths.iter().map(OsString::as_os_str)),
+                )?;
+            }
+        }
         Ok(())
     }
 }
@@ -124,6 +143,165 @@ mod tests {
             id: plan.id,
             token: plan.token,
         }
+    }
+
+    #[test]
+    fn deletes_only_the_reviewed_untracked_file_and_preserves_the_index() {
+        let (dir, repo) = repo();
+        commit_file(&repo, "tracked.txt", "baseline\n", "Baseline");
+        fs::write(dir.path().join("tracked.txt"), "staged\n").unwrap();
+        repo.action(Action::StageAll).unwrap();
+        fs::write(dir.path().join("tracked.txt"), "unstaged\n").unwrap();
+        fs::write(dir.path().join(".gitignore"), "*.ignored\n").unwrap();
+        fs::create_dir(dir.path().join("drafts")).unwrap();
+        let path = dir.path().join("drafts/-new [1].txt");
+        fs::write(&path, "reviewed\0binary\n").unwrap();
+        fs::write(dir.path().join("drafts/keep.txt"), "keep\n").unwrap();
+        fs::write(dir.path().join("drafts/keep.ignored"), "ignored\n").unwrap();
+        let index = repo.run(["ls-files", "--stage", "-z"]).unwrap().bytes;
+        let id = repo
+            .status()
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|file| file.path == "drafts/-new [1].txt")
+            .unwrap()
+            .id;
+        let plan = repo.discard_plan(&id).unwrap();
+        assert!(path.exists());
+        repo.action(request(plan)).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            repo.run(["ls-files", "--stage", "-z"]).unwrap().bytes,
+            index
+        );
+        for (path, contents) in [
+            ("tracked.txt", "unstaged\n"),
+            ("drafts/keep.txt", "keep\n"),
+            ("drafts/keep.ignored", "ignored\n"),
+            (".gitignore", "*.ignored\n"),
+        ] {
+            assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn rejects_edits_and_staging_after_an_untracked_file_was_reviewed() {
+        let (dir, repo) = repo();
+        let path = dir.path().join("new.txt");
+        fs::write(&path, "reviewed\0binary\n").unwrap();
+        let id = repo.status().unwrap().files.remove(0).id;
+        let plan = repo.discard_plan(&id).unwrap();
+        fs::write(&path, "edited\0binary\n").unwrap();
+        assert!(repo
+            .action(request(plan))
+            .is_err_and(|error| error.key == "staleDiscard"));
+        assert_eq!(fs::read(&path).unwrap(), b"edited\0binary\n");
+
+        let plan = repo.discard_plan(&id).unwrap();
+        repo.action(Action::StageAll).unwrap();
+        assert!(repo
+            .action(request(plan))
+            .is_err_and(|error| error.key == "changeMissing"));
+        assert_eq!(fs::read(&path).unwrap(), b"edited\0binary\n");
+        assert_eq!(
+            repo.run(["show", ":new.txt"]).unwrap().bytes,
+            b"edited\0binary\n"
+        );
+        repo.action(Action::UnstageAll).unwrap();
+        repo.action(request(repo.discard_plan(&id).unwrap()))
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn refuses_untracked_directories_and_nested_repositories() {
+        let (dir, repo) = repo();
+        let path = dir.path().join("draft");
+        fs::write(&path, "reviewed\n").unwrap();
+        let id = repo.status().unwrap().files.remove(0).id;
+        let plan = repo.discard_plan(&id).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep.txt"), "keep\n").unwrap();
+        assert!(repo.action(request(plan)).is_err());
+        assert_eq!(fs::read_to_string(path.join("keep.txt")).unwrap(), "keep\n");
+
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        Repo::init(&nested).unwrap();
+        fs::write(nested.join("keep.txt"), "nested\n").unwrap();
+        let id = repo
+            .status()
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|file| file.path == "nested")
+            .unwrap()
+            .id;
+        assert!(repo
+            .discard_plan(&id)
+            .is_err_and(|error| error.key == "invalidDiscard"));
+        assert!(repo
+            .action(Action::Discard {
+                id,
+                token: String::new()
+            })
+            .is_err());
+        assert!(nested.join(".git").is_dir());
+        assert_eq!(
+            fs::read_to_string(nested.join("keep.txt")).unwrap(),
+            "nested\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletes_untracked_symlinks_without_following_their_targets() {
+        use std::os::unix::fs::symlink;
+        let (dir, repo) = repo();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("keep.txt");
+        fs::write(&target, "keep\n").unwrap();
+        for (name, target) in [
+            ("file-link", target.as_path()),
+            ("dir-link", outside.path()),
+            ("broken-link", outside.path().join("missing").as_path()),
+        ] {
+            let link = dir.path().join(name);
+            symlink(target, &link).unwrap();
+            let id = repo.status().unwrap().files.remove(0).id;
+            repo.action(request(repo.discard_plan(&id).unwrap()))
+                .unwrap();
+            assert!(link.symlink_metadata().is_err());
+        }
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deletes_untracked_paths_using_original_bytes_not_display_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let (dir, repo) = repo();
+        let raw = OsStr::from_bytes(b"new\xff\n.txt");
+        let display = "new\u{fffd}\n.txt";
+        fs::write(dir.path().join(raw), "delete\n").unwrap();
+        fs::write(dir.path().join(display), "keep\n").unwrap();
+        let id = repo
+            .status()
+            .unwrap()
+            .files
+            .into_iter()
+            .find(|file| file.history_path.is_none())
+            .unwrap()
+            .id;
+        repo.action(request(repo.discard_plan(&id).unwrap()))
+            .unwrap();
+        assert!(!dir.path().join(raw).exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(display)).unwrap(),
+            "keep\n"
+        );
     }
 
     #[test]

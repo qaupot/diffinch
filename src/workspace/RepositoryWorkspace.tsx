@@ -276,7 +276,9 @@ function RepositoryWorkspace({
     historyDiffVisible &&
     (workspaceSelection?.kind === "changes" || workspaceSelection?.kind === "file");
   const diffVisible =
-    view === "changes" || view === "find" || (view === "history" && historyDiffVisible);
+    view === "changes" ||
+    view === "find" ||
+    (view === "history" && historyDiffVisible && !graphChangesVisible);
   const {
     selection,
     selectionKey,
@@ -1051,7 +1053,7 @@ function RepositoryWorkspace({
               ) : (
                 changesInspector
               )}
-              {diffVisible && (
+              {(graphChangesVisible || diffVisible) && (
                 <>
                   {view === "history" || view === "find" ? (
                     <PaneDivider
@@ -1067,8 +1069,6 @@ function RepositoryWorkspace({
                   {graphChangesVisible ? (
                     <div id={`${diffId}-changes`} className="history-changes-review">
                       {changesInspector}
-                      {changesDivider}
-                      {review}
                     </div>
                   ) : (
                     review

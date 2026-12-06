@@ -13,6 +13,11 @@
     "token": "opaque-discard-token"
   },
   {
+    "kind": "discard",
+    "id": "untracked:bmV3LnR4dA",
+    "token": "opaque-untracked-discard-token"
+  },
+  {
     "kind": "stageFiles",
     "ids": ["tracked:bm90ZXMudHh0"]
   },

@@ -131,6 +131,81 @@ function expectAction(action: MockInstance<typeof git.action>, request: Action) 
 
 const modifier = mac ? { metaKey: true } : { ctrlKey: true };
 
+function openChanges() {
+  fireEvent.click(screen.getByRole("button", { name: /^Changes\d+$/ }));
+}
+
+it.each([false, true])(
+  "hides working diffs in the graph while retaining Changes and commit previews (staged: %s)",
+  async (staged) => {
+    const { graph, repo } = await setup();
+    const read = vi.mocked(git.jsonDiff).mockClear();
+    fireEvent.click(
+      graph.getByRole("button", {
+        name: staged ? /^Staged changes,/ : /^Current changes,/,
+      }),
+    );
+    expect(screen.getByRole("region", { name: "Working tree files" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Diff contents" })).toBeNull();
+    fireEvent.click(screen.getByTitle(staged ? "ready.txt" : "notes.txt"));
+    expect(screen.queryByRole("searchbox", { name: "Find in diff" })).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Changes pane width" })).toBeNull();
+    fireEvent.click(graph.getByRole("button", { name: "Hide changes panel" }));
+    fireEvent.click(graph.getByRole("button", { name: "Show changes panel" }));
+    expect(screen.getByRole("region", { name: "Working tree files" })).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+
+    openChanges();
+    await waitFor(() =>
+      expect(read).toHaveBeenLastCalledWith(
+        repo.path,
+        { kind: "file", id: staged ? "ready" : "notes", staged },
+        { ignoreWhitespace: false, page: 0 },
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.getByRole("region", { name: "Diff contents" })).toBeTruthy();
+    read.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+    expect(screen.queryByRole("region", { name: "Diff contents" })).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    const returnedGraph = within(screen.getByRole("region", { name: "Commit graph" }));
+    fireEvent.click(returnedGraph.getByRole("button", { name: /^Saved work,/ }));
+    await waitFor(() =>
+      expect(read).toHaveBeenLastCalledWith(
+        repo.path,
+        { kind: "commit", id: repo.status.head },
+        { ignoreWhitespace: false, page: 0 },
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(screen.getByRole("region", { name: "Diff contents" })).toBeTruthy();
+    fireEvent.click(returnedGraph.getByRole("button", { name: "Hide diff panel" }));
+    expect(screen.queryByRole("region", { name: "Diff contents" })).toBeNull();
+    fireEvent.click(returnedGraph.getByRole("button", { name: "Show diff panel" }));
+    expect(screen.getByRole("region", { name: "Diff contents" })).toBeTruthy();
+    read.mockClear();
+    fireEvent.click(returnedGraph.getByRole("button", { name: /^Current changes,/ }));
+    expect(screen.queryByRole("region", { name: "Diff contents" })).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+  },
+);
+
+it("cancels an in-flight working diff when entering the graph", async () => {
+  await setup();
+  const pending = deferred<Diff>();
+  const read = vi.mocked(git.jsonDiff).mockClear().mockReturnValueOnce(pending.promise);
+  openChanges();
+  const signal = read.mock.calls.at(-1)![3]!;
+  expect(signal.aborted).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  expect(signal.aborted).toBe(true);
+  await act(async () => pending.reject({ key: "operationInterrupted" }));
+  expect(read).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("region", { name: "Diff contents" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it.each(["success", "failure"] as const)(
   "ignores an old commit-message copy's %s after leaving and returning to the workspace",
   async (outcome) => {
@@ -494,7 +569,7 @@ it("focuses the saved draft filter without changing its selection, text, or prev
     markerSize: 7,
   });
   const { action, onUnsavedChange } = await setup(repo);
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   const result = await screen.findByRole("textbox", { name: "Resolved text" });
   fireEvent.change(result, { target: { value: "Retained conflict draft\n" } });
   fireEvent.click(screen.getByRole("button", { name: /^Conflict drafts/ }));
@@ -599,7 +674,7 @@ it("recovers a scrolled graph row without rereading the Diff or changing its rev
 
 it("keeps Find inside the focused Diff without opening workspace search or changing the draft", async () => {
   const { action } = await setup();
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   const summary = screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" });
   fireEvent.change(summary, { target: { value: "Unsubmitted draft" } });
   const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "Find in diff" });
@@ -801,11 +876,8 @@ it.each(["file", "commit"] as const)(
     });
     const read = vi.mocked(git.jsonDiff);
     read.mockRejectedValueOnce({ key: "operationInterrupted" });
-    fireEvent.click(
-      kind === "file"
-        ? screen.getByTitle("notes.txt")
-        : graph.getByRole("button", { name: /^Saved work,/ }),
-    );
+    if (kind === "file") openChanges();
+    else fireEvent.click(graph.getByRole("button", { name: /^Saved work,/ }));
     const retry = await screen.findByRole("button", { name: "Retry" });
     const snapshotRead = vi.mocked(git.snapshot);
     snapshotRead.mockClear();
@@ -879,6 +951,7 @@ it("keeps graph search and file filtering independent, including the focused fil
 
 it("stages selected files and keeps the selected file and graph row in sync after refresh", async () => {
   const { repo, action, working, graph } = await setup();
+  const read = vi.mocked(git.jsonDiff).mockClear();
   fireEvent.click(screen.getByTitle("notes.txt"));
   fireEvent.click(screen.getByTitle("other.txt"), { shiftKey: true });
   working.mockResolvedValue({
@@ -904,14 +977,7 @@ it("stages selected files and keeps the selected file and graph row in sync afte
   );
   const staged = within(screen.getByRole("region", { name: "Staged files" }));
   expect(staged.getByTitle("other.txt").getAttribute("aria-pressed")).toBe("true");
-  await waitFor(() =>
-    expect(git.jsonDiff).toHaveBeenLastCalledWith(
-      repo.path,
-      { kind: "file", id: "other", staged: true },
-      { ignoreWhitespace: false, page: 0 },
-      expect.any(AbortSignal),
-    ),
-  );
+  expect(read).not.toHaveBeenCalled();
   fireEvent.click(staged.getByRole("button", { name: "Unstage other.txt" }));
   await waitFor(() => expectAction(action, { kind: "unstage", id: "other" }));
 });
@@ -935,6 +1001,7 @@ it.each(["working", "staged", "conflict"] as const)(
     });
     const { action, graph } = await setup(repo);
     if (mode === "staged") fireEvent.click(graph.getByRole("button", { name: /^Staged changes,/ }));
+    openChanges();
     const files = within(
       screen.getByRole("region", {
         name: mode === "staged" ? "Staged files" : "Unstaged files",
@@ -968,7 +1035,7 @@ it("does not open another file's history when the selected display path is lossy
   repo.status.files = [{ ...fileChange("invalid"), path: "same\ufffd.txt", historyPath: null }];
   const inspect = vi.spyOn(git, "inspectFile");
   const { action } = await setup(repo);
-  fireEvent.click(screen.getByTitle("same\ufffd.txt"));
+  openChanges();
   const summary = screen.getByRole<HTMLInputElement>("textbox", { name: "Commit summary" });
   fireEvent.change(summary, { target: { value: "Keep my draft" } });
   fireEvent.click(screen.getByRole("button", { name: "External tools" }));
@@ -1008,12 +1075,13 @@ it.each(["current", "renamed"] as const)(
     const { graph } = await setup(repo);
     if (kind === "renamed")
       fireEvent.click(graph.getByRole("button", { name: /^Staged changes,/ }));
+    openChanges();
     fireEvent.click(
       within(
         screen.getByRole("region", {
           name: kind === "renamed" ? "Staged files" : "Unstaged files",
         }),
-      ).getByRole("button", { name: /same�\.txt/, pressed: false }),
+      ).getByRole("button", { name: /^same�\.txt/ }),
     );
     fireEvent.click(screen.getByRole("button", { name: "External tools" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "File history" }));
@@ -1029,13 +1097,13 @@ it.each(["current", "renamed"] as const)(
 );
 
 it("stages and unstages hunks with the reviewed file token", async () => {
-  const { action, graph } = await setup();
+  const { action } = await setup();
   vi.mocked(git.jsonDiff).mockResolvedValue({
     text: "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
     truncated: false,
     hunkToken: "reviewed-patch",
   });
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   fireEvent.click(await screen.findByRole("button", { name: "Stage hunk" }));
   await waitFor(() =>
     expectAction(action, {
@@ -1052,7 +1120,6 @@ it("stages and unstages hunks with the reviewed file token", async () => {
       false,
     ),
   );
-  fireEvent.click(graph.getByRole("button", { name: /^Staged changes,/ }));
   fireEvent.click(screen.getByTitle("ready.txt"));
   fireEvent.click(await screen.findByRole("button", { name: "Unstage hunk" }));
   await waitFor(() =>
@@ -1078,13 +1145,14 @@ it.each([false, true])(
     };
     vi.mocked(git.jsonDiff).mockResolvedValue(reviewed);
     if (staged) fireEvent.click(graph.getByRole("button", { name: /^Staged changes,/ }));
-    fireEvent.click(screen.getByTitle(staged ? "ready.txt" : "notes.txt"));
+    openChanges();
+    if (staged) fireEvent.click(screen.getByTitle("ready.txt"));
     const label = staged ? "Unstage hunk" : "Stage hunk";
     await screen.findByRole("button", { name: label });
-    fireEvent.click(graph.getByRole("button", { name: "Hide diff panel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
     const resumed = deferred<Diff>();
     vi.mocked(git.jsonDiff).mockReturnValueOnce(resumed.promise);
-    fireEvent.click(graph.getByRole("button", { name: "Show diff panel" }));
+    openChanges();
     const button = await screen.findByRole<HTMLButtonElement>("button", { name: label });
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
@@ -1115,6 +1183,22 @@ it("preserves discard review and confirmation in the graph", async () => {
   expect(git.discardPlan).toHaveBeenCalledWith("/repository", "notes");
   expect(action).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expectAction(action, { kind: "discard", ...plan }));
+});
+
+it("offers deletion for the selected untracked file from the discard button", async () => {
+  const repo = repository();
+  repo.status.files.push(fileChange("new", ".", "?"));
+  const { action } = await setup(repo);
+  const plan = { id: "new", token: "reviewed-new-file" };
+  vi.spyOn(git, "discardPlan").mockResolvedValue(plan);
+  fireEvent.click(screen.getByTitle("new.txt"));
+  fireEvent.click(screen.getByRole("button", { name: "Discard…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(git.discardPlan).toHaveBeenCalledWith("/repository", "new");
+  expect(dialog.getByText(/new.txt will be permanently deleted/)).toBeTruthy();
+  expect(action).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Delete file" }));
   await waitFor(() => expectAction(action, { kind: "discard", ...plan }));
 });
 
@@ -1209,7 +1293,7 @@ it.each(["success", "cancelled"] as const)(
   },
 );
 
-it("offers the conflict editor from a graph file selection", async () => {
+it("opens the graph's selected conflict in the Changes view", async () => {
   const repo = repository();
   repo.status.files[0] = { ...fileChange("notes", "U", "U"), conflict: true };
   vi.spyOn(git, "conflict").mockResolvedValue({
@@ -1222,6 +1306,8 @@ it("offers the conflict editor from a graph file selection", async () => {
   });
   const { action } = await setup(repo);
   fireEvent.click(screen.getByTitle("notes.txt"));
+  expect(screen.queryByRole("textbox", { name: "Resolved text" })).toBeNull();
+  openChanges();
   fireEvent.click(await screen.findByRole("button", { name: "Accept current" }));
   fireEvent.click(screen.getByRole("button", { name: "Save and stage" }));
   await waitFor(() =>
@@ -1309,7 +1395,7 @@ it("cancels a slow preview when staging starts so it cannot hold up the mutation
   const { action } = await setup();
   const preview = deferred<Awaited<ReturnType<typeof git.jsonDiff>>>();
   vi.mocked(git.jsonDiff).mockReturnValueOnce(preview.promise);
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   const signal = vi.mocked(git.jsonDiff).mock.calls.at(-1)![3]!;
   expect(signal.aborted).toBe(false);
   fireEvent.click(screen.getByRole("button", { name: "Stage notes.txt" }));
@@ -1406,13 +1492,13 @@ it("uses the selected context for hunk staging and chooses a merge parent indepe
     subject: "Other commit",
     parents: [],
   });
-  const { action, graph } = await setup(repo);
+  const { action } = await setup(repo);
   vi.mocked(git.jsonDiff).mockResolvedValue({
     text: "diff --git a/notes.txt b/notes.txt\n--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n",
     truncated: false,
     hunkToken: "expanded-patch",
   });
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   fireEvent.change(screen.getByRole("combobox", { name: "Context" }), { target: { value: "10" } });
   await waitFor(() =>
     expect(git.jsonDiff).toHaveBeenLastCalledWith(
@@ -1434,6 +1520,8 @@ it("uses the selected context for hunk staging and chooses a merge parent indepe
       context: "10",
     }),
   );
+  fireEvent.click(screen.getByRole("button", { name: "Commit graph" }));
+  const graph = within(screen.getByRole("region", { name: "Commit graph" }));
   fireEvent.click(graph.getByRole("button", { name: /^Saved work,/ }));
   fireEvent.change(screen.getByRole("combobox", { name: "Compare parent" }), {
     target: { value: "2" },
@@ -1463,7 +1551,7 @@ it("hides the Changes workspace with the preview and disables its commit shortcu
   fireEvent.change(screen.getByRole("textbox", { name: "Commit summary" }), {
     target: { value: "Keep this draft" },
   });
-  fireEvent.click(graph.getByRole("button", { name: "Hide diff panel" }));
+  fireEvent.click(graph.getByRole("button", { name: "Hide changes panel" }));
   expect(screen.queryByRole("region", { name: "Working tree files" })).toBeNull();
   fireEvent.keyDown(window, { key: "Enter", ...modifier });
   expect(action).not.toHaveBeenCalled();
@@ -1491,7 +1579,7 @@ it("reveals the repository when a signing prompt arrives as the workspace become
 
 it("removes inactive external-tools dialogs from the shared document", async () => {
   const { setActive } = await setup();
-  fireEvent.click(screen.getByTitle("notes.txt"));
+  openChanges();
   fireEvent.click(await screen.findByRole("button", { name: "External tools" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "External tools" }));
   expect(screen.getByRole("dialog", { name: "External tools" })).toBeTruthy();

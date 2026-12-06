@@ -455,6 +455,15 @@ export default function HistoryGraph({
     run();
   }
 
+  const changesSelected = selectedId === "staged" || selectedId === "unstaged";
+  const panelLabel = changesSelected
+    ? diffVisible
+      ? "hideChangesPanel"
+      : "showChangesPanel"
+    : diffVisible
+      ? "hideDiffPanel"
+      : "showDiffPanel";
+
   return (
     <section id={id} className="inspector graph-inspector" aria-label={t("commitGraph")}>
       <div className="inspector-heading">
@@ -475,8 +484,8 @@ export default function HistoryGraph({
           <button
             type="button"
             className="icon-button"
-            title={t(diffVisible ? "hideDiffPanel" : "showDiffPanel")}
-            aria-label={t(diffVisible ? "hideDiffPanel" : "showDiffPanel")}
+            title={t(panelLabel)}
+            aria-label={t(panelLabel)}
             aria-expanded={diffVisible}
             aria-controls={diffVisible ? diffId : undefined}
             onClick={onToggleDiff}
